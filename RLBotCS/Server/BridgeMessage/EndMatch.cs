@@ -1,11 +1,22 @@
+using Microsoft.Extensions.Logging;
+using RLBot.Flat;
+
 namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct EndMatch() : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         context.MatchCommandQueue.AddMatchEndCommand();
         context.MatchCommandQueue.Flush();
         context.MatchStarter.ResetMatchStarting();
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.SocketSpecWriter!.Write(
+            InterfaceMessageUnion.FromStopCommand(new() { ShutdownServer = false })
+        );
+        context.SocketSpecWriter!.Send();
     }
 }

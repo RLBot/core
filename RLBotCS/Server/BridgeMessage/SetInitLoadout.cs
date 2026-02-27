@@ -9,7 +9,7 @@ namespace RLBotCS.Server.BridgeMessage;
 /// </summary>
 readonly struct SetInitLoadout(PlayerLoadoutT Loadout, int PlayerId) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         var matchConfig = context.MatchConfig;
         if (matchConfig is null)
@@ -41,5 +41,10 @@ readonly struct SetInitLoadout(PlayerLoadoutT Loadout, int PlayerId) : IBridgeMe
 
         var bot = player.Variety.AsCustomBot();
         bot.Loadout = Loadout;
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.Logger.LogDebug("SetInitLoadout is unsupported with RLBotSim");
     }
 }

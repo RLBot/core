@@ -54,5 +54,37 @@ class SpecStreamWriter(Stream stream)
         stream.Write(_messageBuffer, 0, 2 + payload.Count);
     }
 
+    internal void Write(InterfaceMessageUnion message)
+    {
+        var packet = new InterfacePacketT { Message = message };
+
+        _messageBuilder.Clear();
+        _messageBuilder.Finish(InterfacePacket.Pack(_messageBuilder, packet).Value);
+        ArraySegment<byte> payload = _messageBuilder.DataBuffer.ToArraySegment(
+            _messageBuilder.DataBuffer.Position,
+            _messageBuilder.DataBuffer.Length - _messageBuilder.DataBuffer.Position
+        );
+
+        if (payload.Count > ushort.MaxValue)
+        {
+            // Can't send if the message size is bigger than our header can describe.
+            Logger.LogError(
+                $"Cannot send message because size of {payload.Count} cannot be described by a ushort."
+            );
+            return;
+        }
+
+        if (payload.Count == 0 || payload.Array == null)
+        {
+            Logger.LogWarning("Cannot send an empty message.");
+            return;
+        }
+
+        WriteBigEndian((ushort)payload.Count, _messageBuffer);
+        Array.Copy(payload.Array, payload.Offset, _messageBuffer, 2, payload.Count);
+
+        stream.Write(_messageBuffer, 0, 2 + payload.Count);
+    }
+
     internal void Send() => stream.Flush();
 }

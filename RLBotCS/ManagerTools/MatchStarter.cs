@@ -21,7 +21,7 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
     /// </summary>
     private MatchConfigurationT? _matchConfig;
 
-    private Dictionary<string, string> _hivemindNameMap = new();
+    private readonly Dictionary<string, string> _hivemindNameMap = [];
 
     /// <summary>
     /// If this value is not null,
@@ -109,6 +109,40 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
         LoadMatch(matchConfig, spawner);
     }
 
+    public void StartMatch(MatchConfigurationT matchConfig)
+    {
+        PreprocessMatch(matchConfig);
+
+        Logger.LogWarning("Launching/detecting RLBotSim is not yet supported.");
+        // if (!LaunchManager.IsRocketLeagueRunningWithArgs())
+        // {
+        //     _currentMatchPhase = null;
+        //     LaunchManager.LaunchRocketLeague(
+        //         matchConfig.Launcher,
+        //         matchConfig.LauncherArg,
+        //         gamePort
+        //     );
+
+        //     if (matchConfig.ExistingMatchBehavior == ExistingMatchBehavior.ContinueAndSpawn)
+        //     {
+        //         Logger.LogWarning(
+        //             "ContinueAndSpawn failed since RL is not running. Starting a match instead."
+        //         );
+        //         matchConfig.ExistingMatchBehavior = ExistingMatchBehavior.Restart;
+        //     }
+        // }
+
+        // if (_currentMatchPhase == null)
+        // {
+        //     // Defer start, since we are not connected to RL yet
+        //     ResetMatchStarting();
+        //     _deferredMatchConfig = matchConfig;
+        //     return;
+        // }
+
+        LoadMatch(matchConfig);
+    }
+
     public void OnMapSpawn(string mapName, PlayerSpawner spawner)
     {
         Logger.LogInformation("Got map info for " + mapName);
@@ -124,6 +158,27 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             bool spawned = SpawnCars(matchConfig, spawner);
             if (!spawned)
                 return;
+
+            _matchConfig = matchConfig;
+            _deferredMatchConfig = null;
+        }
+    }
+
+    public void OnMapSpawn()
+    {
+        Logger.LogInformation("Got map info");
+        HasSpawnedMap = true;
+        if (_customMap is not null)
+        {
+            _customMap.TryRestoreOriginalMap();
+            _customMap = null;
+        }
+
+        if (_deferredMatchConfig is { } matchConfig)
+        {
+            // bool spawned = SpawnCars(matchConfig, spawner);
+            // if (!spawned)
+            //     return;
 
             _matchConfig = matchConfig;
             _deferredMatchConfig = null;
@@ -180,7 +235,8 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
 
     private void StartBotsAndScripts(MatchConfigurationT matchConfig)
     {
-        Dictionary<string, PlayerConfigurationT> processes = new();
+        Logger.LogInformation("Starting bots and scripts...");
+        Dictionary<string, PlayerConfigurationT> processes = [];
 
         foreach (var player in matchConfig.PlayerConfigurations)
         {
@@ -214,7 +270,7 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
 
         if (matchConfig.AutoStartAgents)
         {
-            LaunchManager.LaunchBots(processes.Values.ToList(), rlbotSocketsPort);
+            LaunchManager.LaunchBots(processes.Values, rlbotSocketsPort);
             LaunchManager.LaunchScripts(matchConfig.ScriptConfigurations, rlbotSocketsPort);
         }
         else
@@ -342,6 +398,45 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             // Spawning (existing players will not be spawned again)
             SpawnCars(matchConfig, spawner, true);
 
+            _matchConfig = matchConfig;
+            _deferredMatchConfig = null;
+        }
+    }
+
+    private void LoadMatch(MatchConfigurationT matchConfig)
+    {
+        StartBotsAndScripts(matchConfig);
+
+        var matchInactive =
+            _currentMatchPhase is null or MatchPhase.Inactive or MatchPhase.Ended;
+        var shouldSpawnNewMap = matchConfig.ExistingMatchBehavior switch
+        {
+            ExistingMatchBehavior.ContinueAndSpawn => matchInactive,
+            ExistingMatchBehavior.RestartIfDifferent => matchInactive
+                || IsDifferentFromLast(matchConfig),
+            _ => true,
+        };
+
+        if (
+            matchConfig.ExistingMatchBehavior == ExistingMatchBehavior.ContinueAndSpawn
+            && shouldSpawnNewMap
+        )
+        {
+            Logger.LogWarning(
+                "ContinueAndSpawn failed since no match is running. Starting a match instead."
+            );
+        }
+
+        HasSpawnedMap = !shouldSpawnNewMap;
+        HasSpawnedCars = false;
+
+        if (shouldSpawnNewMap)
+        {
+            _matchConfig = null;
+            _deferredMatchConfig = matchConfig;
+        }
+        else
+        {
             _matchConfig = matchConfig;
             _deferredMatchConfig = null;
         }
@@ -525,5 +620,12 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             var (ready, expected) = AgentMapping.GetReadyStatus();
             Logger.LogDebug("Agents ready: " + ready + " / " + expected);
         }
+    }
+
+    public bool GetAgentReadyStatus()
+    {
+        var (ready, expected) = AgentMapping.GetReadyStatus();
+        Logger.LogInformation("Agents ready: " + ready + " / " + expected);
+        return ready >= expected;
     }
 }

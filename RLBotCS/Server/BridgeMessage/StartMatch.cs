@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Logging;
 using RLBot.Flat;
+using RLBotCS.Conversion;
 using RLBotCS.Server.ServerMessage;
 
 namespace RLBotCS.Server.BridgeMessage;
@@ -11,7 +13,7 @@ namespace RLBotCS.Server.BridgeMessage;
 /// </summary>
 readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         context.AgentMapping.SetAgents(MatchConfig);
         context.MatchStarter.StartMatch(MatchConfig, context.GetPlayerSpawner()); // May modify the match config
@@ -21,12 +23,12 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
         // Handle messages that required a match config
         foreach (var infoRequest in context.WaitingAgentRequests)
         {
-            infoRequest.HandleMessage(context);
+            infoRequest.BridgeHandleMessage(context);
         }
 
         foreach (var setLoadoutsMsg in context.WaitingInitLoadouts)
         {
-            setLoadoutsMsg.HandleMessage(context);
+            setLoadoutsMsg.BridgeHandleMessage(context);
         }
 
         context.WaitingAgentRequests.Clear();
@@ -35,7 +37,41 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
         if (context.MatchStarter.HasSpawnedMap)
         {
             // We are not going to load a new map, so we reuse the old field info.
-            context.Writer.TryWrite(new DistributeFieldInfo(context.GameState));
+            context.Writer.TryWrite(new DistributeFieldInfo(context.GameState.ToFieldInfo()));
+        }
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.AgentMapping.SetAgents(MatchConfig);
+        context.MatchStarter.StartMatch(MatchConfig); // May modify the match config
+
+        context.SocketSpecWriter!.Write(
+            InterfaceMessageUnion.FromMatchConfiguration(MatchConfig)
+        );
+        context.SocketSpecWriter!.Send();
+
+        // Handle messages that required a match config
+        foreach (var infoRequest in context.WaitingAgentRequests)
+        {
+            infoRequest.SimHandleMessage(context);
+        }
+
+        foreach (var setLoadoutsMsg in context.WaitingInitLoadouts)
+        {
+            setLoadoutsMsg.SimHandleMessage(context);
+        }
+
+        context.WaitingAgentRequests.Clear();
+        context.WaitingInitLoadouts.Clear();
+
+        if (context.MatchStarter.HasSpawnedMap)
+        {
+            // We are not going to load a new map, so we reuse the old field info.
+            // context.Writer.TryWrite(new DistributeFieldInfo(context.GameState));
+            context.Logger.LogWarning(
+                "DistributingFieldInfo at this time is currently unsupported."
+            );
         }
     }
 }

@@ -5,5 +5,6 @@
 /// </summary>
 interface IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context);
+    public void BridgeHandleMessage(BridgeContext context);
+    public void SimHandleMessage(SimContext context);
 }

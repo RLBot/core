@@ -9,7 +9,7 @@ namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct StateSetLoadout(PlayerLoadoutT Loadout, uint Index) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         uint thisIndex = Index;
         PlayerMetadata? meta = context
@@ -56,5 +56,10 @@ readonly struct StateSetLoadout(PlayerLoadoutT Loadout, uint Index) : IBridgeMes
         );
 
         context.SpawnCommandQueue.Flush();
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.Logger.LogDebug("StateSetLoadout is unsupported with RLBotSim");
     }
 }

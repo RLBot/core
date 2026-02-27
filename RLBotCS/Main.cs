@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.Channels;
 using Bridge;
 using Bridge.TCP;
@@ -92,26 +94,51 @@ Thread rlbotServer = new(() =>
 });
 rlbotServer.Start();
 
+// Thread bridgeHandler = new(() =>
+// {
+//     TcpMessenger tcpMessenger = new(gamePort);
+//     MatchStarter matchStarter = new(gamePort, rlbotSocketsPort);
+//     BridgeHandler bridgeHandler = new(
+//         serverWriter,
+//         bridgeChannel.Reader,
+//         tcpMessenger,
+//         matchStarter
+//     );
+
+//     try
+//     {
+//         bridgeHandler.BlockingRun();
+//     }
+//     finally
+//     {
+//         bridgeHandler.Cleanup();
+//     }
+// });
+
 Thread bridgeHandler = new(() =>
 {
-    TcpMessenger tcpMessenger = new(gamePort);
+    TcpListener server = new(IPAddress.IPv6Any, gamePort);
+    server.Server.DualMode = true;
+    server.Start();
+
+    TcpClient client = server.AcceptTcpClient();
+    client.NoDelay = true;
+
+    NetworkStream stream = client.GetStream();
+
     MatchStarter matchStarter = new(gamePort, rlbotSocketsPort);
-    BridgeHandler bridgeHandler = new(
-        serverWriter,
-        bridgeChannel.Reader,
-        tcpMessenger,
-        matchStarter
-    );
+    SimHandler simHandler = new(serverWriter, bridgeChannel.Reader, stream, matchStarter);
 
     try
     {
-        bridgeHandler.BlockingRun();
+        simHandler.BlockingRun();
     }
     finally
     {
-        bridgeHandler.Cleanup();
+        simHandler.Cleanup();
     }
 });
+
 bridgeHandler.Start();
 
 // Block until everything properly shuts down

@@ -1,6 +1,7 @@
 ﻿using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
+using RLBotCS.ManagerTools;
 
 namespace RLBotCS.Server.BridgeMessage;
 
@@ -10,12 +11,16 @@ readonly struct AgentReservationRequest(
     string AgentId
 ) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void HandleMessage(
+        MatchConfigurationT? matchConfig,
+        List<AgentReservationRequest> waitingAgentRequests,
+        AgentMapping agentMapping,
+        ILogger logger
+    )
     {
-        var matchConfig = context.MatchConfig;
         if (matchConfig == null)
         {
-            context.WaitingAgentRequests.Add(this);
+            waitingAgentRequests.Add(this);
             return;
         }
 
@@ -32,7 +37,7 @@ readonly struct AgentReservationRequest(
 
         if (isHivemind)
         {
-            if (context.AgentMapping.ReserveAgents(ClientId, AgentId) is var (players, team))
+            if (agentMapping.ReserveAgents(ClientId, AgentId) is var (players, team))
             {
                 SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, players));
                 return;
@@ -40,15 +45,33 @@ readonly struct AgentReservationRequest(
         }
         else
         {
-            if (context.AgentMapping.ReserveAgent(ClientId, AgentId) is var (player, team))
+            if (agentMapping.ReserveAgent(ClientId, AgentId) is var (player, team))
             {
-                SessionWriter.TryWrite(
-                    new SessionMessage.PlayerIdPairs(team, new() { player })
-                );
+                SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, [player]));
                 return;
             }
         }
 
-        context.Logger.LogError($"Failed to reserve bot/script with agent id {AgentId}");
+        logger.LogError($"Failed to reserve bot/script with agent id {AgentId}");
+    }
+
+    public void BridgeHandleMessage(BridgeContext context)
+    {
+        HandleMessage(
+            context.MatchConfig,
+            context.WaitingAgentRequests,
+            context.AgentMapping,
+            context.Logger
+        );
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        HandleMessage(
+            context.MatchConfig,
+            context.WaitingAgentRequests,
+            context.AgentMapping,
+            context.Logger
+        );
     }
 }

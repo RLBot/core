@@ -2,6 +2,9 @@
 
 readonly struct UnreserveAgents(int clientId) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context) =>
+    public void BridgeHandleMessage(BridgeContext context) =>
+        context.AgentMapping.UnreserveAgents(clientId);
+
+    public void SimHandleMessage(SimContext context) =>
         context.AgentMapping.UnreserveAgents(clientId);
 }

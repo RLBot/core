@@ -6,7 +6,7 @@ namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct SetGameState(DesiredGameStateT GameState) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         if (GameState.ConsoleCommands.Count > 0)
         {
@@ -74,5 +74,10 @@ readonly struct SetGameState(DesiredGameStateT GameState) : IBridgeMessage
         }
 
         context.MatchCommandQueue.Flush();
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.Logger.LogWarning("SetGameState is unsupported with RLBotSim");
     }
 }

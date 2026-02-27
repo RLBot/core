@@ -473,7 +473,7 @@ class FlatBuffersSession
 
     private async Task HandleClientMessages()
     {
-        await foreach (InterfacePacket message in _socketSpecReader.ReadAllAsync())
+        await foreach (InterfacePacket message in _socketSpecReader.ReadAllInterfaceAsync())
         {
             // if the session is closed, ignore any incoming messages
             // this should allow the client to close cleanly

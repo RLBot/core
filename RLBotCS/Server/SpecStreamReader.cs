@@ -5,7 +5,7 @@ using RLBot.Flat;
 namespace RLBotCS.Server;
 
 /**
- * https://wiki.rlbot.org/framework/sockets-specification/
+ * https://wiki.rlbot.org/v5/framework/sockets-specification/
  */
 class SpecStreamReader
 {
@@ -18,7 +18,7 @@ class SpecStreamReader
         _bufferedStream = new BufferedStream(stream, 2 + ushort.MaxValue);
     }
 
-    internal async IAsyncEnumerable<InterfacePacket> ReadAllAsync()
+    internal async IAsyncEnumerable<InterfacePacket> ReadAllInterfaceAsync()
     {
         while (true)
         {
@@ -38,6 +38,29 @@ class SpecStreamReader
 
             ByteBuffer byteBuffer = new(_payloadReader, 0);
             yield return InterfacePacket.GetRootAsInterfacePacket(byteBuffer);
+        }
+    }
+
+    internal async IAsyncEnumerable<CorePacket> ReadAllCoreAsync()
+    {
+        while (true)
+        {
+            ushort payloadSize;
+
+            try
+            {
+                await _bufferedStream.ReadExactlyAsync(_ushortReader);
+                payloadSize = ReadBigEndian(_ushortReader);
+
+                await _bufferedStream.ReadExactlyAsync(_payloadReader, 0, payloadSize);
+            }
+            catch (Exception)
+            {
+                break;
+            }
+
+            ByteBuffer byteBuffer = new(_payloadReader, 0);
+            yield return CorePacket.GetRootAsCorePacket(byteBuffer);
         }
     }
 

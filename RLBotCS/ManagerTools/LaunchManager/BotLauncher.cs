@@ -6,7 +6,7 @@ namespace RLBotCS.ManagerTools;
 public static partial class LaunchManager
 {
     public static void LaunchBots(
-        List<RLBot.Flat.PlayerConfigurationT> bots,
+        IEnumerable<RLBot.Flat.PlayerConfigurationT> bots,
         int rlbotSocketsPort
     )
     {
@@ -52,7 +52,7 @@ public static partial class LaunchManager
     }
 
     public static void LaunchScripts(
-        List<RLBot.Flat.ScriptConfigurationT> scripts,
+        IEnumerable<RLBot.Flat.ScriptConfigurationT> scripts,
         int rlbotSocketsPort
     )
     {
