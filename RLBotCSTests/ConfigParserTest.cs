@@ -83,6 +83,23 @@ public class ConfigParserTest
     }
 
     [TestMethod]
+    [DataRow("auto_save_replay", true)]
+    [DataRow("auto_save_replays", false)]
+    public void AutoSaveReplayUsesSingularKey(string key, bool expected)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"[match]\n{key} = true\n");
+            Assert.AreEqual(expected, new ConfigParser().LoadMatchConfig(path).AutoSaveReplay);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void EdgeCases()
     {
         ConfigParser parser = new();

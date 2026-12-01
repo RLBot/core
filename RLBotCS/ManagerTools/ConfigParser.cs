@@ -28,7 +28,7 @@ public partial class ConfigParser
         public const string MatchExistingMatchBehavior = "existing_match_behavior";
         public const string MatchRendering = "enable_rendering";
         public const string MatchStateSetting = "enable_state_setting";
-        public const string MatchAutoSaveReplays = "auto_save_replays";
+        public const string MatchAutoSaveReplay = "auto_save_replay";
         public const string MatchFreePlay = "freeplay";
 
         public const string MutatorsTable = "mutators";
@@ -975,7 +975,7 @@ public partial class ConfigParser
                 );
                 matchConfig.AutoSaveReplay = GetValue(
                     matchTable,
-                    Fields.MatchAutoSaveReplays,
+                    Fields.MatchAutoSaveReplay,
                     false
                 );
                 matchConfig.Freeplay = GetValue(matchTable, Fields.MatchFreePlay, false);
