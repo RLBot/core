@@ -434,6 +434,32 @@ public class ConfigParserTest
     }
 
     [TestMethod]
+    [DataRow("\" hOoPs \"", true)]
+    [DataRow("\"1\"", false)]
+    [DataRow("\"255\"", false)]
+    [DataRow("\"Hoops, Dropshot\"", false)]
+    [DataRow("1", false)]
+    public void GameModeRequiresOneEnumName(string value, bool valid)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"[match]\ngame_mode = {value}\n");
+            ConfigParser parser = new();
+            if (valid)
+                Assert.AreEqual(GameMode.Hoops, parser.LoadMatchConfig(path).GameMode);
+            else
+                AssertThrowsInnerException<InvalidCastException>(() =>
+                    parser.LoadMatchConfig(path)
+                );
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [TestMethod]
     public void BadValues()
     {
         ConfigParser parser = new();

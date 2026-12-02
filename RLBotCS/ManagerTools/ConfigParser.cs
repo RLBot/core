@@ -185,8 +185,12 @@ public partial class ConfigParser
         {
             if (raw is string val)
             {
-                if (Enum.TryParse((string)val, true, out T res))
-                    return res;
+                string trimmed = val.Trim();
+                foreach (string name in Enum.GetNames<T>())
+                {
+                    if (string.Equals(name, trimmed, StringComparison.OrdinalIgnoreCase))
+                        return Enum.Parse<T>(name);
+                }
                 throw new InvalidCastException(
                     $"{_context.ToStringWithEnd(key)} has invalid value \"{raw}\". "
                         + $"Find valid values on https://wiki.rlbot.org."
