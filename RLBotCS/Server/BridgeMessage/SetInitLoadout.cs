@@ -45,6 +45,31 @@ readonly struct SetInitLoadout(PlayerLoadoutT Loadout, int PlayerId) : IBridgeMe
 
     public void SimHandleMessage(SimContext context)
     {
-        context.Logger.LogDebug("SetInitLoadout is unsupported with RLBotSim");
+        var matchConfig = context.MatchConfig;
+        if (matchConfig is null)
+        {
+            context.WaitingInitLoadouts.Add(this);
+            return;
+        }
+
+        int thisPlayerId = PlayerId;
+        int slot = matchConfig.PlayerConfigurations.FindIndex(player =>
+            player.PlayerId == thisPlayerId
+        );
+        if (slot < 0)
+        {
+            context.Logger.LogError(
+                "Cannot set loadout of player with player id {}. No such player exists.",
+                PlayerId
+            );
+            return;
+        }
+
+        context.SocketSpecWriter!.Write(
+            InterfaceMessageUnion.FromSetLoadout(
+                new SetLoadoutT { Index = (uint)slot, Loadout = Loadout }
+            )
+        );
+        context.SocketSpecWriter!.Send();
     }
 }

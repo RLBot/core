@@ -1,5 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
-using RLBot.Flat;
+﻿using RLBot.Flat;
 
 namespace RLBotCS.Server.BridgeMessage;
 
@@ -17,8 +16,6 @@ readonly struct AddRenders(int ClientId, int RenderId, List<RenderMessageT> Rend
             );
     }
 
-    public void SimHandleMessage(SimContext context)
-    {
-        context.Logger.LogDebug("AddRenders is unsupported with RLBotSim");
-    }
+    public void SimHandleMessage(SimContext context) =>
+        context.AddRenderGroup(ClientId, RenderId, RenderItems);
 }

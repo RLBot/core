@@ -1,6 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
-
-namespace RLBotCS.Server.BridgeMessage;
+﻿namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct ClearRenders() : IBridgeMessage
 {
@@ -11,8 +9,5 @@ readonly struct ClearRenders() : IBridgeMessage
         context.RenderingMgmt.ClearAllRenders();
     }
 
-    public void SimHandleMessage(SimContext context)
-    {
-        context.Logger.LogDebug("ClearRenders is unsupported with RLBotSim");
-    }
+    public void SimHandleMessage(SimContext context) => context.ClearRenderGroups();
 }

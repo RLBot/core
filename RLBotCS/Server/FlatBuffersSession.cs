@@ -156,8 +156,23 @@ class FlatBuffersSession
 
                 if (_isReady)
                 {
-                    // state setting is enabled,
-                    // allow setting the loadout of any bots post-init
+                    // Bots may only change the loadout of cars they control.
+                    // Match managers (with no agent id) may change any car when
+                    // state setting is enabled.
+                    if (
+                        _agentId != ""
+                        && !_playerIdPairs.Any(idPair => idPair.Index == setLoadout.Index)
+                    )
+                    {
+                        var owned = string.Join(", ", _playerIdPairs.Select(p => p.Index));
+                        Logger.LogWarning(
+                            $"Client tried to set loadout of player it does not own "
+                                + $"(index(es) owned: {owned},"
+                                + $" got: {setLoadout.Index})"
+                        );
+                        break;
+                    }
+
                     await _bridge.WriteAsync(
                         new StateSetLoadout(setLoadout.Loadout, setLoadout.Index)
                     );

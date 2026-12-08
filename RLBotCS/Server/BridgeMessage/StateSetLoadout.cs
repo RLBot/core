@@ -60,6 +60,32 @@ readonly struct StateSetLoadout(PlayerLoadoutT Loadout, uint Index) : IBridgeMes
 
     public void SimHandleMessage(SimContext context)
     {
-        context.Logger.LogDebug("StateSetLoadout is unsupported with RLBotSim");
+        var matchConfig = context.MatchConfig;
+        if (matchConfig is null)
+        {
+            context.Logger.LogWarning(
+                "Cannot set loadout of player with index {}. No match config exists.",
+                Index
+            );
+            return;
+        }
+
+        uint playerCount = (uint)matchConfig.PlayerConfigurations.Count;
+        if (Index >= playerCount)
+        {
+            context.Logger.LogWarning(
+                "Cannot set loadout of player with index {}. Only {} player(s) exist.",
+                Index,
+                playerCount
+            );
+            return;
+        }
+
+        context.SocketSpecWriter!.Write(
+            InterfaceMessageUnion.FromSetLoadout(
+                new SetLoadoutT { Index = Index, Loadout = Loadout }
+            )
+        );
+        context.SocketSpecWriter!.Send();
     }
 }
