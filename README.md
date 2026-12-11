@@ -101,9 +101,9 @@ To update the binaries, download them from a tagged
 Verify them against the release's `SHA256SUMS` before copying them. Rename each
 Unix archive to `librocketsim_prediction.a` in its platform subdirectory. The
 name changes, but the SHA-256 hash does not. Record the release tag with the
-update. The current bundled libraries predate tagged releases and come from
-[workflow run 48865122091](https://github.com/VirxEC/rocketsim-utils/actions/runs/48865122091)
-(`a9eb25b`, RocketSim 0.4.3, ABI 2).
+update. The bundled libraries match the assets from
+[`rocketsim_prediction-v0.1.0`](https://github.com/VirxEC/rocketsim-utils/releases/tag/rocketsim_prediction-v0.1.0)
+(`3775d60`, RocketSim 0.4.3, ABI 2).
 
 Predictions do not include future car collisions, serves, or match resets.
 Core discards pending forecasts based on an older touch. In Heatseeker and
