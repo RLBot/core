@@ -9,7 +9,8 @@ namespace RLBotCS.Server.ServerMessage;
 
 class ServerContext(
     Channel<IServerMessage, IServerMessage> incomingMessages,
-    ChannelWriter<IBridgeMessage> bridge
+    ChannelWriter<IBridgeMessage> bridge,
+    BallPredictionWorker? predictions = null
 )
 {
     public readonly ILogger Logger = Logging.GetLogger("FlatBuffersServer");
@@ -22,6 +23,11 @@ class ServerContext(
         int,
         (ChannelWriter<SessionMessage> writer, Thread thread)
     > Sessions { get; } = [];
+
+    public HashSet<int> PredictionSessions { get; } = [];
+    public BallPredictor Predictor { get; } = new();
+    public BallPredictionWorker Predictions { get; } =
+        predictions ?? new(incomingMessages.Writer);
 
     public FieldInfoT? FieldInfo { get; set; }
 
@@ -53,6 +59,11 @@ class ServerContext(
     {
         foreach (var (id, (writer, _)) in Sessions)
         {
+            if (
+                message is SessionMessage.DistributeBallPrediction
+                && !PredictionSessions.Contains(id)
+            )
+                continue;
             if (!writer.TryWrite(message))
             {
                 uint missedMessages = MissedMessagesCount.GetValueOrDefault(id) + 1;

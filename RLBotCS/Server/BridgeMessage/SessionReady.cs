@@ -1,5 +1,3 @@
-using RLBot.Flat;
-
 namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct SessionReady(int ClientId) : IBridgeMessage
@@ -13,12 +11,6 @@ readonly struct SessionReady(int ClientId) : IBridgeMessage
     public void SimHandleMessage(SimContext context)
     {
         context.AgentMapping.ReadyAgents(ClientId);
-        if (context.MatchStarter.GetAgentReadyStatus())
-        {
-            context.SocketSpecWriter!.Write(
-                InterfaceMessageUnion.FromStartCommand(new() { ConfigPath = "" })
-            );
-            context.SocketSpecWriter!.Send();
-        }
+        context.TryStartMatch();
     }
 }

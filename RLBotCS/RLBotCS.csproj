@@ -29,47 +29,6 @@
   <ItemGroup>
     <Folder Include="FlatBuffer\" />
   </ItemGroup>
-  <ItemGroup>
-    <DirectPInvoke Include="rl_ball_sym" />
-    <!-- Statically linked for publishing -->
-    <NativeLibrary
-      Include=".\lib\rl_ball_sym\win-x86_64\rl_ball_sym.lib"
-      Condition="'$(OS)' == 'Windows_NT'"
-    />
-    <NativeLibrary
-      Include="./lib/rl_ball_sym/linux-x86_64/librl_ball_sym.a"
-      Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))'"
-    />
-    <NativeLibrary
-      Include="./lib/rl_ball_sym/mac-aarch64/librl_ball_sym.a"
-      Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))'"
-    />
-    <!-- Dynamically linked for development -->
-    <ContentWithTargetPath
-      Include=".\lib\rl_ball_sym\win-x86_64\rl_ball_sym.dll"
-      Condition="'$(OS)' == 'Windows_NT'"
-    >
-      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <TargetPath>rl_ball_sym.dll</TargetPath>
-    </ContentWithTargetPath>
-    <ContentWithTargetPath
-      Include="./lib/rl_ball_sym/linux-x86_64/librl_ball_sym.so"
-      Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Linux)))'"
-    >
-      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <TargetPath>rl_ball_sym.so</TargetPath>
-    </ContentWithTargetPath>
-    <ContentWithTargetPath
-      Include="./lib/rl_ball_sym/mac-aarch64/librl_ball_sym.dylib"
-      Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::OSX)))'"
-    >
-      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-      <TargetPath>rl_ball_sym.dylib</TargetPath>
-    </ContentWithTargetPath>
-  </ItemGroup>
   <Target
     Name="GenerateFlatBuffersWindows"
     BeforeTargets="PreBuildEvent"
@@ -99,4 +58,59 @@
       <HintPath>lib\Bridge.dll</HintPath>
     </Reference>
   </ItemGroup>
+  <PropertyGroup>
+    <!-- The SDK sets _IsPublishing during dotnet publish. Expose it under the name used below. -->
+    <IsPublishing Condition="'$(IsPublishing)' == ''">$(_IsPublishing)</IsPublishing>
+    <PredictionRuntimeIdentifier>$(RuntimeIdentifier)</PredictionRuntimeIdentifier>
+    <PredictionRuntimeIdentifier Condition="'$(PredictionRuntimeIdentifier)' == ''"
+      >$(NETCoreSdkPortableRuntimeIdentifier)</PredictionRuntimeIdentifier>
+    <PredictionLibrary Condition="'$(PredictionRuntimeIdentifier)' == 'win-x64'"
+      >rocketsim_prediction.dll</PredictionLibrary>
+    <PredictionLibrary Condition="'$(PredictionRuntimeIdentifier)' == 'linux-x64'"
+      >librocketsim_prediction.so</PredictionLibrary>
+    <PredictionLibrary Condition="'$(PredictionRuntimeIdentifier)' == 'osx-arm64'"
+      >librocketsim_prediction.dylib</PredictionLibrary>
+    <PredictionLibraryPath>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', 'lib', 'rocketsim_prediction', '$(PredictionRuntimeIdentifier)', '$(PredictionLibrary)'))</PredictionLibraryPath>
+    <PredictionStaticLibrary Condition="'$(PredictionRuntimeIdentifier)' == 'win-x64'"
+      >rocketsim_prediction.lib</PredictionStaticLibrary>
+    <PredictionStaticLibrary
+      Condition="'$(PredictionRuntimeIdentifier)' == 'linux-x64' or '$(PredictionRuntimeIdentifier)' == 'osx-arm64'"
+      >librocketsim_prediction.a</PredictionStaticLibrary>
+    <PredictionStaticLibraryPath>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', 'lib', 'rocketsim_prediction', '$(PredictionRuntimeIdentifier)', '$(PredictionStaticLibrary)'))</PredictionStaticLibraryPath>
+    <PredictionStaticLink Condition="'$(IsPublishing)' == 'true' and '$(PublishAot)' == 'true'"
+      >true</PredictionStaticLink>
+  </PropertyGroup>
+  <!-- Native AOT publish links the static archive, so it has no sidecar. -->
+  <ItemGroup Condition="'$(PredictionStaticLink)' == 'true'">
+    <DirectPInvoke Include="rocketsim_prediction" />
+    <NativeLibrary
+      Include="$(PredictionStaticLibraryPath)"
+      Condition="'$(PredictionStaticLibrary)' != ''"
+    />
+  </ItemGroup>
+  <!-- Development builds and non-AOT publishes use the shared library. -->
+  <ItemGroup Condition="'$(PredictionLibrary)' != '' and Exists('$(PredictionLibraryPath)')">
+    <ContentWithTargetPath Include="$(PredictionLibraryPath)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory Condition="'$(PredictionStaticLink)' == 'true'"
+        >Never</CopyToPublishDirectory>
+      <CopyToPublishDirectory Condition="'$(PredictionStaticLink)' != 'true'"
+        >PreserveNewest</CopyToPublishDirectory>
+      <TargetPath>$(PredictionLibrary)</TargetPath>
+    </ContentWithTargetPath>
+  </ItemGroup>
+  <Target
+    Name="ValidatePredictionStaticLibrary"
+    BeforeTargets="IlcCompile"
+    Condition="'$(PredictionStaticLink)' == 'true'"
+  >
+    <Error
+      Condition="'$(PredictionStaticLibrary)' == ''"
+      Text="RLBot Core needs a static rocketsim_prediction library for Native AOT publish, but the runtime identifier '$(PredictionRuntimeIdentifier)' is not supported. Supported runtime identifiers: win-x64, linux-x64, osx-arm64."
+    />
+    <Error
+      Condition="'$(PredictionStaticLibrary)' != '' and !Exists('$(PredictionStaticLibraryPath)')"
+      Text="RLBot Core needs the static rocketsim_prediction archive '$(PredictionStaticLibraryPath)' for Native AOT publish. Build the archive for $(PredictionRuntimeIdentifier) and copy it to that path. Do not copy the shared library."
+    />
+  </Target>
 </Project>

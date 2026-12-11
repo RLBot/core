@@ -142,7 +142,12 @@ class FlatBuffersSession
                 }
 
                 await _rlbotServer.WriteAsync(
-                    new IntroDataRequest(_clientId, _incomingMessages.Writer, _agentId)
+                    new IntroDataRequest(
+                        _clientId,
+                        _incomingMessages.Writer,
+                        _agentId,
+                        _wantsBallPredictions
+                    )
                 );
 
                 _connectionEstablished = true;

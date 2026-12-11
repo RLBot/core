@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
-using RLBotCS.ManagerTools;
 using RLBotCS.Server.BridgeMessage;
 using RLBotCS.Server.ServerMessage;
 
@@ -93,8 +92,6 @@ class FlatBuffersServer(
             _context.Server.Server.DualMode = true;
             _context.Server.Start();
 
-            BallPredictor.SetMode(PredictionMode.Standard);
-
             while (true)
             {
                 TcpClient client = await _context.Server.AcceptTcpClientAsync();
@@ -134,6 +131,7 @@ class FlatBuffersServer(
     public void Cleanup()
     {
         _context.Logger.LogDebug("Shutting down FlatBuffersServer");
+        _context.Predictions.Dispose();
 
         // Send stop message to all sessions
         foreach (var (writer, _) in _context.Sessions.Values)

@@ -8,6 +8,11 @@ readonly struct SessionClosed(int ClientId) : IServerMessage
     {
         context.Bridge.TryWrite(new RemoveClientRenders(ClientId));
         context.Sessions.Remove(ClientId);
+        if (
+            context.PredictionSessions.Remove(ClientId)
+            && context.PredictionSessions.Count == 0
+        )
+            context.Predictions.Invalidate();
         context.MissedMessagesCount.Remove(ClientId);
 
         return ServerAction.Continue;

@@ -14,6 +14,7 @@ readonly struct EndMatch() : IBridgeMessage
 
     public void SimHandleMessage(SimContext context)
     {
+        context.CancelMatchStart();
         context.SocketSpecWriter!.Write(
             InterfaceMessageUnion.FromStopCommand(new() { ShutdownServer = false })
         );

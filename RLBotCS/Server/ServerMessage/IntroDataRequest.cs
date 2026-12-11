@@ -9,11 +9,15 @@ namespace RLBotCS.Server.ServerMessage;
 readonly struct IntroDataRequest(
     int ClientId,
     ChannelWriter<SessionMessage> SessionWriter,
-    string AgentId
+    string AgentId,
+    bool WantsBallPredictions
 ) : IServerMessage
 {
     public ServerAction Execute(ServerContext context)
     {
+        if (WantsBallPredictions)
+            context.PredictionSessions.Add(ClientId);
+
         if (context.MatchConfig is { } matchConfig)
         {
             SessionWriter.TryWrite(new SessionMessage.MatchConfig(matchConfig));

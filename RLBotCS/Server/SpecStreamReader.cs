@@ -1,4 +1,3 @@
-using System.Net.Sockets;
 using Google.FlatBuffers;
 using RLBot.Flat;
 
@@ -13,7 +12,7 @@ class SpecStreamReader
     private byte[] _ushortReader = new byte[2];
     private byte[] _payloadReader = new byte[ushort.MaxValue];
 
-    public SpecStreamReader(NetworkStream stream)
+    public SpecStreamReader(Stream stream)
     {
         _bufferedStream = new BufferedStream(stream, 2 + ushort.MaxValue);
     }

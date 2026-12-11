@@ -1,5 +1,4 @@
-﻿using System.Net.Sockets;
-using System.Threading.Channels;
+﻿using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
 using RLBotCS.ManagerTools;
@@ -11,7 +10,7 @@ namespace RLBotCS.Server;
 class SimContext(
     ChannelWriter<IServerMessage> writer,
     ChannelReader<IBridgeMessage> reader,
-    NetworkStream stream,
+    Stream stream,
     MatchStarter matchStarter
 )
 {
@@ -41,6 +40,29 @@ class SimContext(
 
     private int _nextRenderGroupId;
 
+    private bool _startPending;
+    private bool _fieldInfoReceived;
+
+    public void PrepareMatchStart()
+    {
+        _startPending = true;
+        _fieldInfoReceived = false;
+    }
+
+    public void CancelMatchStart() => _startPending = false;
+
+    public void TryStartMatch()
+    {
+        if (!_startPending || !_fieldInfoReceived || !MatchStarter.GetAgentReadyStatus())
+            return;
+
+        _startPending = false;
+        SocketSpecWriter.Write(
+            InterfaceMessageUnion.FromStartCommand(new() { ConfigPath = "" })
+        );
+        SocketSpecWriter.Send();
+    }
+
     public bool ParseClientMessage(CorePacket msg)
     {
         switch (msg.MessageType)
@@ -61,6 +83,19 @@ class SimContext(
                 MatchStarter.OnMapSpawn();
 
                 Writer.TryWrite(new DistributeFieldInfo(fieldInfo));
+                if (!_startPending || MatchConfig is null)
+                    break;
+
+                foreach (var request in WaitingAgentRequests)
+                    request.SimHandleMessage(this);
+                WaitingAgentRequests.Clear();
+
+                foreach (var request in WaitingInitLoadouts)
+                    request.SimHandleMessage(this);
+                WaitingInitLoadouts.Clear();
+
+                _fieldInfoReceived = true;
+                TryStartMatch();
                 break;
 
             case CoreMessage.GamePacket:

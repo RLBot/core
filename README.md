@@ -50,9 +50,76 @@ It is maintained by RLBot developers who have signed an agreement with Psyonix t
 
 The dll file is platform-independent and works for building the project on both Windows and Linux.
 
-### rl_ball_sym
+### Ball predictions
 
-The native binaries that live in `RLBotCS/lib/rl_ball_sym` generate ball predictions that core then distributes to bots & scripts that request them.
-The `dll`/`so` are dynamically loaded at run time while developing core, and the `a`/`lib` files are statically linked during publishing.
+Each ball forecast contains 720 future ticks at 120 Hz for the first ball.
+Core starts prediction work only when a connected client requests forecasts.
+Core sends game packets without waiting for ball forecasts. If a forecast is
+still running, the worker keeps only the newest pending input. Clients that
+request forecasts can receive them less often than game packets.
 
-All source code and releases for building the dlls can be found at <https://github.com/VirxEC/rl_ball_sym_dll> but the core of the code is a library that's published for anyone's use at <https://crates.io/crates/rl_ball_sym>.
+The [RocketSim predictor](https://github.com/VirxEC/rocketsim-utils/tree/master/rocketsim_prediction)
+models these native modes:
+
+- Soccar
+- Hoops
+- Dropshot
+- Snowday
+- Heatseeker
+
+Core uses the Soccar baseline for Rumble. Core ignores Rumble power-ups.
+Core returns no prediction for Gridiron, Knockout, the Throwback map, or an
+unknown mode. An unsupported ball shape also returns no prediction. RocketSim
+supports TheVoid, but RLBot v5 has no `GameMode` value for it, so Core cannot
+select it.
+
+The native library contains the collision meshes in compressed form. Core does
+not need a mesh directory or an environment variable.
+
+Core does not build the native library. Core reads the binaries from
+`RLBotCS/lib/rocketsim_prediction/<runtime-id>/`.
+
+| Runtime identifier | Shared library | Static library |
+| --- | --- | --- |
+| `win-x64` | `rocketsim_prediction.dll` | `rocketsim_prediction.lib` |
+| `linux-x64` | `librocketsim_prediction.so` | `librocketsim_prediction.a` |
+| `osx-arm64` | `librocketsim_prediction.dylib` | `librocketsim_prediction.a` |
+
+Core copies the shared library into the build output. Core loads the shared
+library during development and tests. Set `PublishAot=false` to also publish
+the shared library.
+
+Core links the static library during a Native AOT publish. The published
+`RLBotServer` contains the predictor and needs no sidecar file. A Native AOT
+publish stops with a clear error when a supported runtime identifier has no
+static library. A normal `dotnet build` and `dotnet test` do not need the
+static library. Core sends no forecast when the native library is absent or
+incompatible.
+
+To update the binaries, download them from a tagged
+[predictor release](https://github.com/VirxEC/rocketsim-utils/releases).
+Verify them against the release's `SHA256SUMS` before copying them. Rename each
+Unix archive to `librocketsim_prediction.a` in its platform subdirectory. The
+name changes, but the SHA-256 hash does not. Record the release tag with the
+update. The current bundled libraries predate tagged releases and come from
+[workflow run 48865122091](https://github.com/VirxEC/rocketsim-utils/actions/runs/48865122091)
+(`a9eb25b`, RocketSim 0.4.3, ABI 2).
+
+Predictions do not include future car collisions, serves, or match resets.
+Core discards pending forecasts based on an older touch. In Heatseeker and
+Dropshot, if both teams report the latest touch at the same time, Core omits
+forecasts instead of guessing the team. A later unambiguous touch or kickoff
+lets forecasts resume.
+
+Core imports live Dropshot tile damage. A forecast can show the ball crossing
+the goal threshold through a broken tile, but it does not include a score or
+a goal event. Core estimates kickoff age, sleep time, and pending Dropshot
+damage from game packets. A forecast can differ near a puck wall contact or
+a tile impact because packets lack cached contacts and complete collision
+history.
+
+RocketSim models Heatseeker backboard reversals within a forecast. For a
+rebound that already happened, Core estimates the target from the motion
+before and after the impact. RLBot packets do not report the contact normal
+or the current target side. Missed packets and glancing contacts can still
+make this estimate wrong.

@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using RLBot.Flat;
 using RLBotCS.Conversion;
 using RLBotCS.Server.ServerMessage;
@@ -43,6 +42,7 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
 
     public void SimHandleMessage(SimContext context)
     {
+        context.PrepareMatchStart();
         context.AgentMapping.SetAgents(MatchConfig);
         context.MatchStarter.StartMatch(MatchConfig); // May modify the match config
 
@@ -50,28 +50,5 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
             InterfaceMessageUnion.FromMatchConfiguration(MatchConfig)
         );
         context.SocketSpecWriter!.Send();
-
-        // Handle messages that required a match config
-        foreach (var infoRequest in context.WaitingAgentRequests)
-        {
-            infoRequest.SimHandleMessage(context);
-        }
-
-        foreach (var setLoadoutsMsg in context.WaitingInitLoadouts)
-        {
-            setLoadoutsMsg.SimHandleMessage(context);
-        }
-
-        context.WaitingAgentRequests.Clear();
-        context.WaitingInitLoadouts.Clear();
-
-        if (context.MatchStarter.HasSpawnedMap)
-        {
-            // We are not going to load a new map, so we reuse the old field info.
-            // context.Writer.TryWrite(new DistributeFieldInfo(context.GameState));
-            context.Logger.LogWarning(
-                "DistributingFieldInfo at this time is currently unsupported."
-            );
-        }
     }
 }

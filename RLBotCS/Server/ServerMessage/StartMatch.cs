@@ -25,7 +25,8 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IServerMessage
 
         context.Bridge.TryWrite(new BridgeMessage.StartMatch(MatchConfig));
 
-        BallPredictor.UpdateMode(MatchConfig);
+        context.Predictions.Invalidate();
+        context.Predictor.UpdateMode(MatchConfig);
 
         bool defaultRendering = context.RenderingIsEnabled switch
         {

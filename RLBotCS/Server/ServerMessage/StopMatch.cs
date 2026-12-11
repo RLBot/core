@@ -1,4 +1,5 @@
-﻿using RLBotCS.Server.BridgeMessage;
+﻿using RLBotCS.ManagerTools;
+using RLBotCS.Server.BridgeMessage;
 
 namespace RLBotCS.Server.ServerMessage;
 
@@ -6,6 +7,9 @@ readonly struct StopMatch(bool ShutdownServer) : IServerMessage
 {
     public ServerAction Execute(ServerContext context)
     {
+        context.Predictions.Invalidate();
+        context.Predictor.SetMode(PredictionMode.Unsupported);
+
         if (ShutdownServer)
         {
             context.IncomingMessagesWriter.TryComplete();
