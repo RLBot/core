@@ -45,7 +45,9 @@ readonly struct SetInitLoadout(PlayerLoadoutT Loadout, int PlayerId) : IBridgeMe
 
     public void SimHandleMessage(SimContext context)
     {
-        var matchConfig = context.MatchConfig;
+        // Do not apply a loadout to a config that RLBotSim has not accepted.
+        // A request that arrives early waits until FieldInfo.
+        var matchConfig = context.IsMatchAccepted ? context.MatchConfig : null;
         if (matchConfig is null)
         {
             context.WaitingInitLoadouts.Add(this);

@@ -123,3 +123,36 @@ rebound that already happened, Core estimates the target from the motion
 before and after the impact. RLBot packets do not report the contact normal
 or the current target side. Missed packets and glancing contacts can still
 make this estimate wrong.
+
+### Match rejection from RLBotSim
+
+The tracked protocol has no startup error message. RLBotSim uses a private
+extension to reject a match configuration. Core reads the extension on the
+simulator connection only.
+
+- The `CoreMessage` union discriminator is 11 decimal. This value is the next
+  free value after `PingResponse` (10).
+- The payload is a table named `MatchRejected`.
+- Table field 0 is `reason:string`. The field is required.
+
+The extension uses the normal 2-byte big-endian length prefix. Core does not
+send this message, and clients do not receive it. Core logs the reason and
+clears the pending match. Core does not change the tracked schema submodule.
+See `RLBotCS/Server/SimulationMatchRejection.cs`.
+
+Core matches replies to configuration requests in order. Each sent
+configuration has exactly one ordered terminal reply: `FieldInfo` or
+`MatchRejected`. A stopped or replaced request keeps its place in the queue
+until its reply arrives. Core discards a reply that does not belong to the
+current pending request. An older simulator does not send `MatchRejected`.
+Use a paired Core and simulator build to use this rejection path.
+
+Core starts simulator agents after it receives `FieldInfo` for the accepted
+configuration. Core sends `StartCommand` after `FieldInfo` and after all agents
+report ready.
+
+Core rejects a start locally when the configuration exceeds the 2-byte packet
+size. The rejected request does not stay queued. If a transport failure occurs
+while Core writes a frame, Core ends the simulator connection because the frame
+may be partial. When Core shuts down normally, it sends `StopCommand` with
+`shutdown_server=true` so RLBotSim closes the connection.

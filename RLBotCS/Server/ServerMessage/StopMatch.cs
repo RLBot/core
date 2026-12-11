@@ -9,6 +9,7 @@ readonly struct StopMatch(bool ShutdownServer) : IServerMessage
     {
         context.Predictions.Invalidate();
         context.Predictor.SetMode(PredictionMode.Unsupported);
+        context.ClearMatchGeneration();
 
         if (ShutdownServer)
         {
@@ -16,6 +17,7 @@ readonly struct StopMatch(bool ShutdownServer) : IServerMessage
             return ServerAction.Stop;
         }
 
+        context.ClearPendingMatchConfig();
         context.FieldInfo = null;
         context.LastTickPacket = null;
         context.MatchConfig = null;

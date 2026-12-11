@@ -19,6 +19,11 @@ interface SessionMessage
 
     public readonly record struct FieldInfo(FieldInfoT Info) : SessionMessage;
 
+    /// <summary>An accepted match configuration and its field info. Both values
+    /// go to the client together after the simulator accepts the configuration.</summary>
+    public readonly record struct IntroData(MatchConfigurationT Config, FieldInfoT Info)
+        : SessionMessage;
+
     public readonly record struct PlayerIdPairs(uint Team, List<PlayerIdPair> IdMaps)
         : SessionMessage;
 
@@ -232,7 +237,7 @@ class FlatBuffersSession
                     && ConfigValidator.Validate(tomlMatchConfig)
                 )
                 {
-                    await _rlbotServer.WriteAsync(new StartMatch(tomlMatchConfig));
+                    await _rlbotServer.WriteAsync(new StartMatch(tomlMatchConfig, _clientId));
                 }
                 break;
 
@@ -240,7 +245,7 @@ class FlatBuffersSession
                 var matchConfig = msg.MessageAsMatchConfiguration().UnPack();
                 if (ConfigValidator.Validate(matchConfig))
                 {
-                    await _rlbotServer.WriteAsync(new StartMatch(matchConfig));
+                    await _rlbotServer.WriteAsync(new StartMatch(matchConfig, _clientId));
                 }
                 break;
 
@@ -391,6 +396,10 @@ class FlatBuffersSession
                     break;
                 case SessionMessage.MatchConfig m:
                     SendPayloadToClient(CoreMessageUnion.FromMatchConfiguration(m.Config));
+                    break;
+                case SessionMessage.IntroData m:
+                    SendPayloadToClient(CoreMessageUnion.FromMatchConfiguration(m.Config));
+                    SendPayloadToClient(CoreMessageUnion.FromFieldInfo(m.Info));
                     break;
                 case SessionMessage.PlayerIdPairs m:
                     _team = m.Team;

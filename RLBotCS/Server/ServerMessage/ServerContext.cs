@@ -31,6 +31,102 @@ class ServerContext(
 
     public FieldInfoT? FieldInfo { get; set; }
 
+    /// <summary>When true, the server waits for RLBotSim to accept a match
+    /// configuration before it sends the configuration to clients. The Rocket
+    /// League path keeps the default value, false.</summary>
+    public bool DeferMatchConfigUntilFieldInfo { get; init; }
+
+    /// <summary>The validated configuration for the newest RLBotSim match request
+    /// that the simulator has not accepted yet. Null when no simulator request is
+    /// pending. The server never sends this configuration to a client.</summary>
+    public MatchConfigurationT? PendingMatchConfig { get; set; }
+
+    /// <summary>The generation of <see cref="PendingMatchConfig"/>.</summary>
+    public long PendingMatchGeneration { get; set; }
+
+    /// <summary>The generation of the latest match request. Zero means that no
+    /// match request is active.</summary>
+    public long MatchGeneration { get; private set; }
+
+    private long _nextMatchGeneration;
+
+    /// <summary>Starts a new match request generation.</summary>
+    public long BeginMatchGeneration() => MatchGeneration = ++_nextMatchGeneration;
+
+    /// <summary>Returns true when the generation is the active match request.
+    /// A generation of zero means that the message has no match identity.</summary>
+    public bool IsCurrentMatchGeneration(long generation) =>
+        generation != 0 && generation == MatchGeneration;
+
+    public void ClearMatchGeneration() => MatchGeneration = 0;
+
+    /// <summary>Removes a configuration that the simulator has not accepted.</summary>
+    public void ClearPendingMatchConfig()
+    {
+        PendingMatchConfig = null;
+        PendingMatchGeneration = 0;
+    }
+
+    /// <summary>Promotes the pending simulator configuration when it belongs to
+    /// the current generation and returns it. Returns null when no matching
+    /// configuration is pending.</summary>
+    public MatchConfigurationT? TakeAcceptedMatchConfig(long generation)
+    {
+        if (
+            PendingMatchConfig is not { } config
+            || !IsCurrentMatchGeneration(generation)
+            || PendingMatchGeneration != generation
+        )
+            return null;
+
+        ClearPendingMatchConfig();
+        return config;
+    }
+
+    /// <summary>Adds a session to the simulator intro data waiters. The session
+    /// receives the accepted configuration and field info together.</summary>
+    public void WaitForIntroData(ChannelWriter<SessionMessage> writer) =>
+        WaitingIntroDataRequests.Add(writer);
+
+    /// <summary>Sends intro data to one session. One message keeps the
+    /// configuration and field info together. Returns false when the message
+    /// was not queued.</summary>
+    public bool TrySendIntroData(
+        ChannelWriter<SessionMessage> writer,
+        MatchConfigurationT config,
+        FieldInfoT fieldInfo
+    )
+    {
+        var message = new SessionMessage.IntroData(config, fieldInfo);
+        if (writer.TryWrite(message))
+            return true;
+
+        // A full queue would lose the only intro data that this session waits
+        // for. Close the session instead of leaving it waiting.
+        if (writer.TryComplete())
+        {
+            Logger.LogWarning(
+                "Closed a session because its outbound queue was full before intro data."
+            );
+        }
+
+        return false;
+    }
+
+    /// <summary>Sends an accepted configuration and its field info to every
+    /// session that waits for intro data.</summary>
+    public void DistributeIntroData(MatchConfigurationT config, FieldInfoT fieldInfo)
+    {
+        foreach (var writer in WaitingIntroDataRequests)
+            TrySendIntroData(writer, config, fieldInfo);
+
+        WaitingIntroDataRequests.Clear();
+    }
+
+    /// <summary>Sessions that wait for the accepted simulator intro data. The
+    /// Rocket League path uses the config and field info lists below.</summary>
+    public HashSet<ChannelWriter<SessionMessage>> WaitingIntroDataRequests { get; } = [];
+
     /// <summary>List of sessions that have yet to receive the match config.
     /// We clear the list once they have been notified.</summary>
     public List<ChannelWriter<SessionMessage>> WaitingMatchConfigRequests { get; } = [];

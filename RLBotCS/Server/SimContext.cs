@@ -1,4 +1,5 @@
-﻿using System.Threading.Channels;
+﻿using System.Diagnostics;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
 using RLBotCS.ManagerTools;
@@ -23,6 +24,10 @@ class SimContext(
     public ChannelWriter<IServerMessage> Writer { get; } = writer;
     public ChannelReader<IBridgeMessage> Reader { get; } = reader;
 
+    /// <summary>True when RLBotSim accepted the current configuration with
+    /// FieldInfo. Startup requests wait until this value is true.</summary>
+    public bool IsMatchAccepted => _fieldInfoReceived;
+
     public readonly SpecStreamReader SocketSpecReader = new(stream);
     public readonly SpecStreamWriter SocketSpecWriter = new(stream);
 
@@ -40,19 +45,57 @@ class SimContext(
 
     private int _nextRenderGroupId;
 
+    private readonly record struct PendingMatchStart(long Generation, int? InitiatingClientId);
+
+    /// <summary>Match requests that have no reply yet. RLBotSim sends one
+    /// FieldInfo or MatchRejected reply for each request, in order. A stopped
+    /// request stays in this queue until its reply arrives, so a late reply
+    /// cannot be attributed to a newer request.</summary>
+    private readonly Queue<PendingMatchStart> _pendingMatchStarts = new();
+
+    /// <summary>The generation of the newest request whose reply has not
+    /// arrived. Zero means that no request is waiting for a reply. Stop clears
+    /// this value, and a replacement changes it to the new generation.</summary>
+    private long _currentPendingMatchGeneration;
+
     private bool _startPending;
     private bool _fieldInfoReceived;
+    private bool _acceptGamePackets;
+    private bool _loggedDroppedGamePacket;
+    private long _acceptedMatchGeneration;
 
-    public void PrepareMatchStart()
+    public void PrepareMatchStart(long generation, int? initiatingClientId)
     {
+        Debug.Assert(generation != 0, "A match request needs a non-zero generation.");
+
+        // RLBotSim replies to each configuration with FieldInfo or
+        // MatchRejected. StartCommand comes after FieldInfo and agent readiness.
+        _pendingMatchStarts.Enqueue(new PendingMatchStart(generation, initiatingClientId));
+        _currentPendingMatchGeneration = generation;
         _startPending = true;
         _fieldInfoReceived = false;
+        _acceptGamePackets = false;
+        _loggedDroppedGamePacket = false;
     }
 
-    public void CancelMatchStart() => _startPending = false;
+    public void CancelMatchStart()
+    {
+        // Keep the queued requests. RLBotSim can still send a reply for a
+        // configuration that Core sent before the stop. The zero current
+        // generation makes those replies stale.
+        _currentPendingMatchGeneration = 0;
+        _startPending = false;
+        _fieldInfoReceived = false;
+        _acceptGamePackets = false;
+        _acceptedMatchGeneration = 0;
+        ClearWaitingStartupRequests();
+    }
 
     public void TryStartMatch()
     {
+        // FieldInfo is the acceptance reply. Core sends StartCommand after the
+        // accepted config and all agents are ready. A config without agents is
+        // ready immediately.
         if (!_startPending || !_fieldInfoReceived || !MatchStarter.GetAgentReadyStatus())
             return;
 
@@ -79,12 +122,23 @@ class SimContext(
                 return false;
 
             case CoreMessage.FieldInfo:
+                if (!TakeCurrentReply(out PendingMatchStart matchStart))
+                    break;
+
                 var fieldInfo = msg.MessageAsFieldInfo().UnPack();
                 MatchStarter.OnMapSpawn();
 
-                Writer.TryWrite(new DistributeFieldInfo(fieldInfo));
+                Writer.TryWrite(new DistributeFieldInfo(fieldInfo, matchStart.Generation));
                 if (!_startPending || MatchConfig is null)
                     break;
+
+                // FieldInfo accepts the configuration. Set the acceptance state
+                // before the queued startup requests run, so they use the
+                // accepted config instead of the pending config.
+                _fieldInfoReceived = true;
+                _acceptGamePackets = true;
+                _acceptedMatchGeneration = matchStart.Generation;
+                _loggedDroppedGamePacket = false;
 
                 foreach (var request in WaitingAgentRequests)
                     request.SimHandleMessage(this);
@@ -94,17 +148,133 @@ class SimContext(
                     request.SimHandleMessage(this);
                 WaitingInitLoadouts.Clear();
 
-                _fieldInfoReceived = true;
                 TryStartMatch();
                 break;
 
+            case (CoreMessage)SimulationMatchRejection.UnionDiscriminator:
+                string reason = SimulationMatchRejection.ReadReason(msg) ?? "";
+                if (string.IsNullOrWhiteSpace(reason))
+                    reason = "RLBotSim did not provide a reason.";
+
+                if (!TakeCurrentReply(out PendingMatchStart rejectedStart))
+                {
+                    Logger.LogDebug(
+                        "Ignoring a match rejection that does not match the current request: {Reason}",
+                        reason
+                    );
+                    break;
+                }
+
+                RejectMatchStart(rejectedStart, reason);
+                break;
+
             case CoreMessage.GamePacket:
+                if (!_acceptGamePackets)
+                {
+                    if (!_loggedDroppedGamePacket)
+                    {
+                        _loggedDroppedGamePacket = true;
+                        Logger.LogDebug(
+                            "Ignoring game packets from RLBotSim until the current match starts."
+                        );
+                    }
+                    break;
+                }
+
                 var gamePacket = msg.MessageAsGamePacket().UnPack();
-                Writer.TryWrite(new DistributeGamePacket(gamePacket));
+                Writer.TryWrite(
+                    new DistributeGamePacket(gamePacket, _acceptedMatchGeneration)
+                );
                 break;
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Removes the oldest match request and returns true when it is the current
+    /// pending request. A stopped request has generation zero, and a replaced
+    /// request has an older generation, so both replies are discarded.
+    /// </summary>
+    /// <remarks>
+    /// The association assumes that RLBotSim sends exactly one reply for each
+    /// configuration. If a reply is missing, later replies cannot be matched to
+    /// their request.
+    /// </remarks>
+    private bool TakeCurrentReply(out PendingMatchStart matchStart)
+    {
+        if (!_pendingMatchStarts.TryDequeue(out matchStart))
+        {
+            Logger.LogDebug("Ignoring an unsolicited FieldInfo or rejection from RLBotSim.");
+            return false;
+        }
+
+        if (
+            matchStart.Generation == 0
+            || matchStart.Generation != _currentPendingMatchGeneration
+        )
+        {
+            Logger.LogDebug("Ignoring a reply for a stopped or replaced match request.");
+            return false;
+        }
+
+        _currentPendingMatchGeneration = 0;
+        return true;
+    }
+
+    /// <summary>
+    /// Rejects a start that Core could not send. The request was never queued,
+    /// so RLBotSim will not send a reply for it. Older requests stay queued and
+    /// their replies are discarded.
+    /// </summary>
+    public void RejectLocalMatchStart(long generation, int? initiatingClientId, string reason)
+    {
+        _currentPendingMatchGeneration = 0;
+
+        var matchStart = new PendingMatchStart(generation, initiatingClientId);
+        LogRejection(matchStart, reason);
+        ResetRejectedMatchStart(matchStart);
+    }
+
+    private void RejectMatchStart(PendingMatchStart matchStart, string reason)
+    {
+        LogRejection(matchStart, "RLBotSim rejected the match: " + reason);
+        ResetRejectedMatchStart(matchStart);
+    }
+
+    private void LogRejection(PendingMatchStart matchStart, string reason)
+    {
+        string session = matchStart.InitiatingClientId is int clientId
+            ? $"session {clientId}"
+            : "an unknown session";
+
+        Logger.LogError(
+            "The match from {Session} did not start: {Reason}. "
+                + "Correct the match configuration, then start the match again.",
+            session,
+            reason
+        );
+    }
+
+    private void ResetRejectedMatchStart(PendingMatchStart matchStart)
+    {
+        _startPending = false;
+        _fieldInfoReceived = false;
+        _acceptGamePackets = false;
+        _acceptedMatchGeneration = 0;
+        _currentPendingMatchGeneration = 0;
+        ClearWaitingStartupRequests();
+        MatchStarter.ResetMatchStarting();
+
+        Writer.TryWrite(new MatchStartRejected(matchStart.Generation));
+    }
+
+    private void ClearWaitingStartupRequests()
+    {
+        // These requests belong to the stopped or rejected match. Do not bind
+        // them to a replacement match.
+        WaitingAgentRequests.Clear();
+        WaitingInitLoadouts.Clear();
     }
 
     public void AddRenderGroup(int clientId, int renderId, List<RenderMessageT>? renderItems)

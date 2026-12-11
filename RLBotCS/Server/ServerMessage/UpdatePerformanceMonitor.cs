@@ -6,7 +6,7 @@ readonly struct UpdatePerformanceMonitor(PerformanceMonitor Mode) : IServerMessa
 {
     public ServerAction Execute(ServerContext context)
     {
-        if (context.MatchConfig is { } matchConfig)
+        if ((context.MatchConfig ?? context.PendingMatchConfig) is { } matchConfig)
             matchConfig.PerformanceMonitor = Mode;
 
         context.Bridge.TryWrite(new BridgeMessage.UpdatePerformanceMonitor(Mode));

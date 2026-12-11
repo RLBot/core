@@ -67,8 +67,10 @@ readonly struct AgentReservationRequest(
 
     public void SimHandleMessage(SimContext context)
     {
+        // Do not reserve an agent for a config that RLBotSim has not accepted.
+        // A request that arrives early waits until FieldInfo.
         HandleMessage(
-            context.MatchConfig,
+            context.IsMatchAccepted ? context.MatchConfig : null,
             context.WaitingAgentRequests,
             context.AgentMapping,
             context.Logger

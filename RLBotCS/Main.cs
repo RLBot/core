@@ -81,7 +81,12 @@ var serverWriter = serverChannel.Writer;
 
 Thread rlbotServer = new(() =>
 {
-    FlatBuffersServer flatBuffersServer = new(rlbotSocketsPort, serverChannel, bridgeWriter);
+    FlatBuffersServer flatBuffersServer = new(
+        rlbotSocketsPort,
+        serverChannel,
+        bridgeWriter,
+        deferMatchConfigUntilFieldInfo: true
+    );
 
     try
     {

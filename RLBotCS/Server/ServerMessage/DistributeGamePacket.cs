@@ -2,10 +2,22 @@ using RLBot.Flat;
 
 namespace RLBotCS.Server.ServerMessage;
 
-readonly struct DistributeGamePacket(GamePacketT Packet) : IServerMessage
+readonly struct DistributeGamePacket : IServerMessage
 {
+    public DistributeGamePacket(GamePacketT packet, long matchGeneration = 0)
+    {
+        Packet = packet;
+        MatchGeneration = matchGeneration;
+    }
+
+    public GamePacketT Packet { get; }
+    public long MatchGeneration { get; }
+
     public ServerAction Execute(ServerContext context)
     {
+        if (MatchGeneration != 0 && !context.IsCurrentMatchGeneration(MatchGeneration))
+            return ServerAction.Continue;
+
         context.LastTickPacket = Packet;
         context.DistributeMessage(new SessionMessage.DistributeGameState(Packet));
 

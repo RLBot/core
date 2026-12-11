@@ -10,12 +10,14 @@ namespace RLBotCS.Server;
 class FlatBuffersServer(
     int rlbotPort,
     Channel<IServerMessage, IServerMessage> incomingMessages,
-    ChannelWriter<IBridgeMessage> bridge
+    ChannelWriter<IBridgeMessage> bridge,
+    bool deferMatchConfigUntilFieldInfo = false
 )
 {
     private readonly ServerContext _context = new(incomingMessages, bridge)
     {
         Server = new TcpListener(IPAddress.IPv6Any, rlbotPort),
+        DeferMatchConfigUntilFieldInfo = deferMatchConfigUntilFieldInfo,
     };
 
     private void AddSession(TcpClient client)

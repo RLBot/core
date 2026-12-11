@@ -18,33 +18,58 @@ readonly struct IntroDataRequest(
         if (WantsBallPredictions)
             context.PredictionSessions.Add(ClientId);
 
-        if (context.MatchConfig is { } matchConfig)
+        if (context.DeferMatchConfigUntilFieldInfo)
         {
-            SessionWriter.TryWrite(new SessionMessage.MatchConfig(matchConfig));
+            // A pending simulator configuration is not accepted until FieldInfo
+            // arrives. Send the accepted config and field as one pair only.
+            if (context.MatchConfig is { } matchConfig && context.FieldInfo is { } fieldInfo)
+            {
+                // Use the same close-on-full policy as the waiting cohort. If
+                // the session was closed, do not reserve an agent for it.
+                if (context.TrySendIntroData(SessionWriter, matchConfig, fieldInfo))
+                    RequestAgentReservation(context);
+            }
+            else
+            {
+                context.WaitForIntroData(SessionWriter);
+                RequestAgentReservation(context);
+            }
         }
         else
         {
-            // Notify the client when it arrives
-            context.WaitingMatchConfigRequests.Add(SessionWriter);
+            if (context.MatchConfig is { } matchConfig)
+            {
+                SessionWriter.TryWrite(new SessionMessage.MatchConfig(matchConfig));
+            }
+            else
+            {
+                // Notify the client when it arrives
+                context.WaitingMatchConfigRequests.Add(SessionWriter);
+            }
+
+            RequestAgentReservation(context);
+
+            if (context.FieldInfo is { } fieldInfo)
+            {
+                SessionWriter.TryWrite(new SessionMessage.FieldInfo(fieldInfo));
+            }
+            else
+            {
+                // Notify the client when it arrives
+                context.WaitingFieldInfoRequests.Add(SessionWriter);
+            }
         }
 
+        return ServerAction.Continue;
+    }
+
+    private void RequestAgentReservation(ServerContext context)
+    {
         if (AgentId != "")
         {
             context.Bridge.TryWrite(
                 new AgentReservationRequest(ClientId, SessionWriter, AgentId)
             );
         }
-
-        if (context.FieldInfo != null)
-        {
-            SessionWriter.TryWrite(new SessionMessage.FieldInfo(context.FieldInfo));
-        }
-        else
-        {
-            // Notify the client when it arrives
-            context.WaitingFieldInfoRequests.Add(SessionWriter);
-        }
-
-        return ServerAction.Continue;
     }
 }

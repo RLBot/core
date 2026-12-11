@@ -1,4 +1,3 @@
-using System.Net.Sockets;
 using System.Threading.Channels;
 using Bridge.Conversion;
 using Bridge.TCP;
@@ -15,13 +14,15 @@ namespace RLBotCS.Server;
 class SimHandler(
     ChannelWriter<IServerMessage> writer,
     ChannelReader<IBridgeMessage> reader,
-    NetworkStream stream,
+    Stream stream,
     MatchStarter matchStarter
 )
 {
     private readonly SimContext _context = new(writer, reader, stream, matchStarter);
 
-    private async Task HandleInternalMessages()
+    private bool _serverConnectionEnded;
+
+    internal async Task HandleInternalMessages()
     {
         _context.Logger.LogDebug("Started reading internal messages");
 
@@ -33,6 +34,15 @@ class SimHandler(
                 {
                     message.SimHandleMessage(_context);
                 }
+                catch (Exception e) when (e is IOException or ObjectDisposedException)
+                {
+                    // The connection can have a partial frame, so it cannot be
+                    // used for more reads or writes.
+                    _context.Logger.LogDebug(
+                        "RLBotSim connection closed while writing a packet."
+                    );
+                    return;
+                }
                 catch (Exception e)
                 {
                     _context.Logger.LogError(
@@ -41,21 +51,57 @@ class SimHandler(
                 }
             }
         }
+
+        SendSimulatorShutdown();
     }
 
-    private async Task HandleServer()
+    /// <summary>Tells RLBotSim to shut down when the Core bridge channel
+    /// completes. An ordinary Core shutdown otherwise leaves the simulator
+    /// connection open until the process exits.</summary>
+    private void SendSimulatorShutdown()
+    {
+        lock (_context)
+        {
+            if (_serverConnectionEnded)
+                return;
+
+            try
+            {
+                if (
+                    _context.SocketSpecWriter.Write(
+                        InterfaceMessageUnion.FromStopCommand(new() { ShutdownServer = true })
+                    )
+                )
+                    _context.SocketSpecWriter.Send();
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                // The simulator connection is already closed.
+            }
+        }
+    }
+
+    internal async Task HandleServer()
     {
         _context.Logger.LogInformation("Connected to RLBotSim");
 
-        await foreach (CorePacket message in _context.SocketSpecReader.ReadAllCoreAsync())
+        try
+        {
+            await foreach (CorePacket message in _context.SocketSpecReader.ReadAllCoreAsync())
+            {
+                lock (_context)
+                {
+                    bool keepRunning = _context.ParseClientMessage(message);
+                    if (keepRunning)
+                        continue;
+                    return;
+                }
+            }
+        }
+        finally
         {
             lock (_context)
-            {
-                bool keepRunning = _context.ParseClientMessage(message);
-                if (keepRunning)
-                    continue;
-                return;
-            }
+                _serverConnectionEnded = true;
         }
     }
 

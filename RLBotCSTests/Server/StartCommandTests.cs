@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Channels;
+using System.Threading.Tasks;
 using Google.FlatBuffers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using RLBot.Flat;
@@ -69,6 +71,76 @@ public class StartCommandTests
     }
 
     [TestMethod]
+    public void AgentRequestsWaitForAcceptance()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig());
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        Assert.IsFalse(
+            session.Reader.TryRead(out _),
+            "a pending config reserved an agent before acceptance"
+        );
+
+        harness.FieldInfo();
+
+        Assert.IsTrue(session.Reader.TryRead(out var reply));
+        Assert.IsInstanceOfType<SessionMessage.PlayerIdPairs>(reply);
+        Assert.AreEqual(0, harness.StartCommandCount());
+
+        new SessionReady(1).SimHandleMessage(harness.Context);
+        harness.Ready(2, ScriptAgentId);
+        Assert.AreEqual(1, harness.StartCommandCount());
+    }
+
+    [TestMethod]
+    public void RejectedPendingMatchDoesNotReserveAgents()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig(), generation: 1);
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        harness.Reject("the map is not available");
+        Assert.IsFalse(session.Reader.TryRead(out _), "the rejected match reserved an agent");
+
+        harness.BeginMatch(CreateAgentConfig(), generation: 2);
+        harness.FieldInfo();
+
+        Assert.IsFalse(
+            session.Reader.TryRead(out _),
+            "a reservation from the rejected match bound to the replacement"
+        );
+    }
+
+    [TestMethod]
+    public void InitLoadoutWaitsForAcceptance()
+    {
+        using Harness harness = new();
+        var loadout = new SetInitLoadout(new PlayerLoadoutT(), PlayerId: 1);
+
+        harness.BeginMatch(CreateAgentConfig());
+        loadout.SimHandleMessage(harness.Context);
+
+        Assert.AreEqual(
+            0,
+            harness.InterfaceMessageCount(InterfaceMessage.SetLoadout),
+            "a pending config received a loadout before acceptance"
+        );
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(1, harness.InterfaceMessageCount(InterfaceMessage.SetLoadout));
+    }
+
+    [TestMethod]
     public void AgentsBeforeFieldInfoStartsOnFieldInfo()
     {
         using Harness harness = new();
@@ -131,6 +203,264 @@ public class StartCommandTests
         Assert.AreEqual(2, harness.StartCommandCount());
     }
 
+    [TestMethod]
+    public void RejectedMatchDoesNotStartAndCanBeRetried()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 7, clientId: 41);
+
+        harness.Reject("the map is not available");
+
+        Assert.AreEqual(0, harness.StartCommandCount(), "a rejected match started");
+        Assert.IsNull(harness.Context.MatchConfig, "the rejected config was kept");
+
+        MatchStartRejected rejection = harness
+            .DrainServerMessages()
+            .OfType<MatchStartRejected>()
+            .Single();
+        Assert.AreEqual(7L, rejection.Generation);
+
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 8);
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the replacement match did not start");
+    }
+
+    [TestMethod]
+    public void RejectionOfReplacedRequestDoesNotClearTheNewerRequest()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 1);
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 2);
+
+        harness.Reject("the first configuration failed");
+
+        Assert.IsNotNull(harness.Context.MatchConfig, "the replacement config was cleared");
+        Assert.AreEqual(0, harness.StartCommandCount());
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<MatchStartRejected>());
+
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the replacement match did not start");
+    }
+
+    [TestMethod]
+    public void SupersededFieldInfoIsIgnored()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 1);
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 2);
+
+        harness.FieldInfo();
+        Assert.AreEqual(0, harness.StartCommandCount(), "a replaced match started");
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<DistributeFieldInfo>());
+
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the latest match did not start");
+
+        DistributeFieldInfo fieldInfo = harness
+            .DrainServerMessages()
+            .OfType<DistributeFieldInfo>()
+            .Single();
+        Assert.AreEqual(2L, fieldInfo.MatchGeneration);
+    }
+
+    [TestMethod]
+    public void PausedFramesBeforeStartAreDistributedAfterFieldInfo()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateAgentConfig(), generation: 3);
+
+        harness.SendGamePacket();
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<DistributeGamePacket>());
+
+        harness.FieldInfo();
+        // The agents are not ready, so the match has not started.
+        Assert.AreEqual(0, harness.StartCommandCount());
+
+        harness.SendGamePacket();
+        DistributeGamePacket packet = harness
+            .DrainServerMessages()
+            .OfType<DistributeGamePacket>()
+            .Single();
+        Assert.AreEqual(3L, packet.MatchGeneration);
+    }
+
+    [TestMethod]
+    public void StopDropsGamePacketsUntilReplacement()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 4);
+        harness.FieldInfo();
+        harness.StopMatch();
+        harness.DrainServerMessages();
+
+        harness.SendGamePacket();
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<DistributeGamePacket>());
+
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.SendGamePacket();
+        DistributeGamePacket packet = harness
+            .DrainServerMessages()
+            .OfType<DistributeGamePacket>()
+            .Single();
+        Assert.AreEqual(5L, packet.MatchGeneration);
+    }
+
+    [TestMethod]
+    public void OldFieldInfoAfterStopDoesNotStartNewRequest()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 1);
+        harness.StopMatch();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 2);
+
+        harness.FieldInfo();
+        Assert.AreEqual(0, harness.StartCommandCount(), "an old reply started the new match");
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<DistributeFieldInfo>());
+
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the new match did not start");
+
+        DistributeFieldInfo fieldInfo = harness
+            .DrainServerMessages()
+            .OfType<DistributeFieldInfo>()
+            .Single();
+        Assert.AreEqual(2L, fieldInfo.MatchGeneration);
+    }
+
+    [TestMethod]
+    public void OldRejectionAfterStopDoesNotRejectNewRequest()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 1);
+        harness.StopMatch();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 2);
+
+        harness.Reject("the old configuration failed");
+
+        Assert.IsNotNull(
+            harness.Context.MatchConfig,
+            "the old rejection cleared the new request"
+        );
+        Assert.IsEmpty(harness.DrainServerMessages().OfType<MatchStartRejected>());
+
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the new match did not start");
+    }
+
+    [TestMethod]
+    public void ZeroAgentMatchStartsOnFieldInfo()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateZeroAgentConfig());
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(1, harness.StartCommandCount());
+    }
+
+    [TestMethod]
+    public void RejectionClearsStartupRequests()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+        Assert.IsFalse(session.Reader.TryRead(out _));
+
+        harness.BeginMatch(CreateAgentConfig(), generation: 1);
+        harness.Reject("the map is not available");
+        Assert.IsFalse(session.Reader.TryRead(out _), "the rejected match reserved an agent");
+
+        harness.BeginMatch(CreateAgentConfig(), generation: 2);
+        harness.FieldInfo();
+
+        Assert.IsFalse(
+            session.Reader.TryRead(out _),
+            "a request from the rejected match bound to the replacement"
+        );
+        Assert.AreEqual(0, harness.StartCommandCount());
+    }
+
+    [TestMethod]
+    public void OversizedConfigurationIsRejectedWithoutBeingQueued()
+    {
+        using Harness harness = new();
+        MatchConfigurationT config = CreateHumanOnlyConfig();
+        config.ScriptConfigurations =
+        [
+            new ScriptConfigurationT
+            {
+                Name = "Large",
+                RootDir = new string('a', 70_000),
+                RunCommand = "script",
+                ScriptId = 1,
+                AgentId = "test/large",
+            },
+        ];
+
+        harness.BeginMatch(config, generation: 11, clientId: 23);
+
+        Assert.AreEqual(0, harness.StartCommandCount(), "an unsent config started");
+        Assert.AreEqual(0, harness.SimOutputLength, "part of an unsent config was written");
+        Assert.IsNull(harness.Context.MatchConfig);
+
+        MatchStartRejected rejection = harness
+            .DrainServerMessages()
+            .OfType<MatchStartRejected>()
+            .Single();
+        Assert.AreEqual(11L, rejection.Generation);
+
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 12);
+        harness.FieldInfo();
+        Assert.AreEqual(1, harness.StartCommandCount(), "the replacement match did not start");
+    }
+
+    [TestMethod]
+    public async Task MatchRejectedWirePacketParses()
+    {
+        const string reason = "unsupported game mode";
+        byte[] payload = BuildMatchRejectedPayload(reason);
+        byte[] frame = new byte[2 + payload.Length];
+        frame[0] = (byte)(payload.Length >> 8);
+        frame[1] = (byte)payload.Length;
+        payload.CopyTo(frame, 2);
+
+        using MemoryStream stream = new(frame);
+        SpecStreamReader reader = new(stream);
+
+        CorePacket? packet = null;
+        await foreach (CorePacket message in reader.ReadAllCoreAsync())
+            packet = message;
+
+        Assert.IsNotNull(packet);
+        Assert.AreEqual((CoreMessage)11, packet.Value.MessageType);
+        Assert.AreEqual(reason, SimulationMatchRejection.ReadReason(packet.Value));
+    }
+
+    private static byte[] BuildMatchRejectedPayload(string reason)
+    {
+        FlatBufferBuilder builder = new(64);
+        StringOffset reasonOffset = builder.CreateString(reason);
+
+        // Write the private table without the Core helper to verify the
+        // agreed vtable field 0 layout.
+        builder.StartTable(1);
+        builder.AddOffset(0, reasonOffset.Value, 0);
+        int table = builder.EndTable();
+
+        CorePacket.StartCorePacket(builder);
+        CorePacket.AddMessage(builder, table);
+        CorePacket.AddMessageType(
+            builder,
+            (CoreMessage)SimulationMatchRejection.UnionDiscriminator
+        );
+        Offset<CorePacket> packet = CorePacket.EndCorePacket(builder);
+        builder.Finish(packet.Value);
+        return builder.SizedByteArray();
+    }
+
     private static MatchConfigurationT CreateAgentConfig() =>
         new()
         {
@@ -185,6 +515,16 @@ public class StartCommandTests
             ScriptConfigurations = [],
         };
 
+    private static MatchConfigurationT CreateZeroAgentConfig() =>
+        new()
+        {
+            LauncherArg = "",
+            AutoStartAgents = false,
+            GameMapUpk = "",
+            PlayerConfigurations = [],
+            ScriptConfigurations = [],
+        };
+
     private sealed class Harness : IDisposable
     {
         private readonly MemoryStream _simOutput = new();
@@ -205,12 +545,42 @@ public class StartCommandTests
 
         public SimContext Context { get; }
 
-        public void BeginMatch(MatchConfigurationT config) =>
-            new StartMatchMessage(config).SimHandleMessage(Context);
+        public long SimOutputLength => _simOutput.Length;
+
+        private long _nextGeneration = 1;
+
+        public void BeginMatch(
+            MatchConfigurationT config,
+            long? generation = null,
+            int? clientId = null
+        )
+        {
+            long requestGeneration = generation ?? _nextGeneration++;
+            if (generation is long explicitGeneration)
+                _nextGeneration = Math.Max(_nextGeneration, explicitGeneration + 1);
+
+            new StartMatchMessage(config, requestGeneration, clientId).SimHandleMessage(
+                Context
+            );
+        }
 
         public void StopMatch() => new EndMatch().SimHandleMessage(Context);
 
         public void FieldInfo() => Context.ParseClientMessage(CreateFieldInfoPacket());
+
+        public void Reject(string reason) =>
+            Context.ParseClientMessage(CreateMatchRejectedPacket(reason));
+
+        public void SendGamePacket() => Context.ParseClientMessage(CreateGamePacketPacket());
+
+        public List<IServerMessage> DrainServerMessages()
+        {
+            List<IServerMessage> messages = [];
+            while (_serverMessages.Reader.TryRead(out IServerMessage? message))
+                messages.Add(message);
+
+            return messages;
+        }
 
         public void Ready(int clientId, string agentId)
         {
@@ -221,12 +591,14 @@ public class StartCommandTests
             new SessionReady(clientId).SimHandleMessage(Context);
         }
 
-        public int StartCommandCount()
+        public int StartCommandCount() => InterfaceMessageCount(InterfaceMessage.StartCommand);
+
+        public int InterfaceMessageCount(InterfaceMessage messageType)
         {
             int count = 0;
             foreach (InterfaceMessage message in ReadInterfaceMessages())
             {
-                if (message == InterfaceMessage.StartCommand)
+                if (message == messageType)
                     count++;
             }
 
@@ -268,10 +640,56 @@ public class StartCommandTests
             CorePacketT packet = new()
             {
                 Message = CoreMessageUnion.FromFieldInfo(
-                    new FieldInfoT { BoostPads = [], Goals = [], Tiles = [] }
+                    new FieldInfoT
+                    {
+                        BoostPads = [],
+                        Goals = [],
+                        Tiles = [],
+                    }
                 ),
             };
             builder.Finish(CorePacket.Pack(builder, packet).Value);
+            return CorePacket.GetRootAsCorePacket(new ByteBuffer(builder.SizedByteArray()));
+        }
+
+        private static CorePacket CreateGamePacketPacket()
+        {
+            FlatBufferBuilder builder = new(64);
+            CorePacketT packet = new()
+            {
+                Message = CoreMessageUnion.FromGamePacket(
+                    new GamePacketT
+                    {
+                        Players = [],
+                        BoostPads = [],
+                        Balls = [],
+                        MatchInfo = new MatchInfoT(),
+                        Teams = [],
+                        Tiles = [],
+                    }
+                ),
+            };
+            builder.Finish(CorePacket.Pack(builder, packet).Value);
+            return CorePacket.GetRootAsCorePacket(new ByteBuffer(builder.SizedByteArray()));
+        }
+
+        private static CorePacket CreateMatchRejectedPacket(string reason)
+        {
+            FlatBufferBuilder builder = new(64);
+            StringOffset reasonOffset = builder.CreateString(reason);
+            Offset<MatchRejectedTable> table = MatchRejectedTable.Create(
+                builder,
+                reasonOffset
+            );
+
+            CorePacket.StartCorePacket(builder);
+            CorePacket.AddMessage(builder, table.Value);
+            CorePacket.AddMessageType(
+                builder,
+                (CoreMessage)SimulationMatchRejection.UnionDiscriminator
+            );
+            Offset<CorePacket> packet = CorePacket.EndCorePacket(builder);
+            builder.Finish(packet.Value);
             return CorePacket.GetRootAsCorePacket(new ByteBuffer(builder.SizedByteArray()));
         }
     }

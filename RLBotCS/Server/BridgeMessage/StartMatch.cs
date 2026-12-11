@@ -10,8 +10,23 @@ namespace RLBotCS.Server.BridgeMessage;
 /// not from <see cref="FlatBuffersSession"/>, as the <see cref="FlatBuffersServer"/>
 /// needs to be reset too to avoid distributing old match configs.
 /// </summary>
-readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
+readonly struct StartMatch : IBridgeMessage
 {
+    public StartMatch(
+        MatchConfigurationT matchConfig,
+        long generation,
+        int? initiatingClientId = null
+    )
+    {
+        MatchConfig = matchConfig;
+        Generation = generation;
+        InitiatingClientId = initiatingClientId;
+    }
+
+    public MatchConfigurationT MatchConfig { get; }
+    public long Generation { get; }
+    public int? InitiatingClientId { get; }
+
     public void BridgeHandleMessage(BridgeContext context)
     {
         context.AgentMapping.SetAgents(MatchConfig);
@@ -42,13 +57,28 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IBridgeMessage
 
     public void SimHandleMessage(SimContext context)
     {
-        context.PrepareMatchStart();
         context.AgentMapping.SetAgents(MatchConfig);
         context.MatchStarter.StartMatch(MatchConfig); // May modify the match config
 
-        context.SocketSpecWriter!.Write(
-            InterfaceMessageUnion.FromMatchConfiguration(MatchConfig)
-        );
-        context.SocketSpecWriter!.Send();
+        // SimHandler holds the context lock while it handles bridge messages and
+        // while it reads from RLBotSim. A reply cannot arrive before the request
+        // is queued below.
+        if (
+            !context.SocketSpecWriter!.Write(
+                InterfaceMessageUnion.FromMatchConfiguration(MatchConfig)
+            )
+        )
+        {
+            context.RejectLocalMatchStart(
+                Generation,
+                InitiatingClientId,
+                "Core could not send the match configuration to RLBotSim. "
+                    + "The configuration is too large for the protocol frame."
+            );
+            return;
+        }
+
+        context.SocketSpecWriter.Send();
+        context.PrepareMatchStart(Generation, InitiatingClientId);
     }
 }
