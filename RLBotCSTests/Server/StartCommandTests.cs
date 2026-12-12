@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -698,10 +699,13 @@ public class StartCommandTests
     }
 
     [TestMethod]
-    public async Task MatchRejectedWirePacketParses()
+    public async Task SimulatorRejectionMatchCommParses()
     {
         const string reason = "unsupported game mode";
-        byte[] payload = BuildMatchRejectedPayload(reason);
+        byte[] payload = BuildMatchCommPayload(
+            "rlbotsim/rejected",
+            Encoding.UTF8.GetBytes(reason)
+        );
         byte[] frame = new byte[2 + payload.Length];
         frame[0] = (byte)(payload.Length >> 8);
         frame[1] = (byte)payload.Length;
@@ -715,30 +719,37 @@ public class StartCommandTests
             packet = message;
 
         Assert.IsNotNull(packet);
-        Assert.AreEqual((CoreMessage)11, packet.Value.MessageType);
-        Assert.AreEqual(reason, SimulationMatchRejection.ReadReason(packet.Value));
+        Assert.AreEqual(CoreMessage.MatchComm, packet.Value.MessageType);
+        MatchCommT comm = packet.Value.MessageAsMatchComm().UnPack();
+        Assert.AreEqual("rlbotsim/rejected", comm.Display);
+        Assert.AreEqual(reason, Encoding.UTF8.GetString(comm.Content.ToArray()));
     }
 
-    private static byte[] BuildMatchRejectedPayload(string reason)
+    private static byte[] BuildMatchCommPayload(string display, byte[] content)
     {
         FlatBufferBuilder builder = new(64);
-        StringOffset reasonOffset = builder.CreateString(reason);
-
-        // Write the private table without the Core helper to verify the
-        // agreed vtable field 0 layout.
-        builder.StartTable(1);
-        builder.AddOffset(0, reasonOffset.Value, 0);
-        int table = builder.EndTable();
-
-        CorePacket.StartCorePacket(builder);
-        CorePacket.AddMessage(builder, table);
-        CorePacket.AddMessageType(
-            builder,
-            (CoreMessage)SimulationMatchRejection.UnionDiscriminator
-        );
-        Offset<CorePacket> packet = CorePacket.EndCorePacket(builder);
-        builder.Finish(packet.Value);
+        CorePacketT packet = new()
+        {
+            Message = CoreMessageUnion.FromMatchComm(
+                new MatchCommT { Display = display, Content = [.. content] }
+            ),
+        };
+        builder.Finish(CorePacket.Pack(builder, packet).Value);
         return builder.SizedByteArray();
+    }
+
+    [TestMethod]
+    public void RejectionMatchCommIsAppliedWithoutRelay()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateAgentConfig(), generation: 3);
+
+        harness.Reject("the map is not available");
+
+        List<IServerMessage> messages = harness.DrainServerMessages();
+        MatchStartRejected rejection = messages.OfType<MatchStartRejected>().Single();
+        Assert.AreEqual(3L, rejection.Generation);
+        Assert.IsFalse(messages.Any(message => message is SendMatchComm));
     }
 
     private static MatchConfigurationT CreateAgentConfig() =>
@@ -875,7 +886,9 @@ public class StartCommandTests
         public void FieldInfo() => Context.ParseClientMessage(CreateFieldInfoPacket());
 
         public void Reject(string reason) =>
-            Context.ParseClientMessage(CreateMatchRejectedPacket(reason));
+            Context.ParseClientMessage(
+                CreateMatchCommPacket("rlbotsim/rejected", Encoding.UTF8.GetBytes(reason))
+            );
 
         public void SendGamePacket() => Context.ParseClientMessage(CreateGamePacketPacket());
 
@@ -979,23 +992,16 @@ public class StartCommandTests
             return CorePacket.GetRootAsCorePacket(new ByteBuffer(builder.SizedByteArray()));
         }
 
-        private static CorePacket CreateMatchRejectedPacket(string reason)
+        private static CorePacket CreateMatchCommPacket(string display, byte[] content)
         {
             FlatBufferBuilder builder = new(64);
-            StringOffset reasonOffset = builder.CreateString(reason);
-            Offset<MatchRejectedTable> table = MatchRejectedTable.Create(
-                builder,
-                reasonOffset
-            );
-
-            CorePacket.StartCorePacket(builder);
-            CorePacket.AddMessage(builder, table.Value);
-            CorePacket.AddMessageType(
-                builder,
-                (CoreMessage)SimulationMatchRejection.UnionDiscriminator
-            );
-            Offset<CorePacket> packet = CorePacket.EndCorePacket(builder);
-            builder.Finish(packet.Value);
+            CorePacketT packet = new()
+            {
+                Message = CoreMessageUnion.FromMatchComm(
+                    new MatchCommT { Display = display, Content = [.. content] }
+                ),
+            };
+            builder.Finish(CorePacket.Pack(builder, packet).Value);
             return CorePacket.GetRootAsCorePacket(new ByteBuffer(builder.SizedByteArray()));
         }
     }

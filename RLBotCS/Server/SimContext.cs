@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
@@ -30,6 +31,8 @@ class SimContext(
 
     public readonly SpecStreamReader SocketSpecReader = new(stream);
     public readonly SpecStreamWriter SocketSpecWriter = new(stream);
+
+    private const string RejectionDisplay = "rlbotsim/rejected";
 
     /// <summary>List of messages that wants to reserve an agent id once
     /// bridge receives the new match config. Cleared afterward.</summary>
@@ -156,21 +159,8 @@ class SimContext(
                 TryStartMatch();
                 break;
 
-            case (CoreMessage)SimulationMatchRejection.UnionDiscriminator:
-                string reason = SimulationMatchRejection.ReadReason(msg) ?? "";
-                if (string.IsNullOrWhiteSpace(reason))
-                    reason = "RLBotSim did not provide a reason.";
-
-                if (!TakeCurrentReply(out PendingMatchStart rejectedStart))
-                {
-                    Logger.LogDebug(
-                        "Ignoring a match rejection that does not match the current request: {Reason}",
-                        reason
-                    );
-                    break;
-                }
-
-                RejectMatchStart(rejectedStart, reason);
+            case CoreMessage.MatchComm:
+                HandleSimulatorMatchComm(msg.MessageAsMatchComm().UnPack());
                 break;
 
             case CoreMessage.GamePacket:
@@ -194,6 +184,42 @@ class SimContext(
         }
 
         return true;
+    }
+
+    private void HandleSimulatorMatchComm(MatchCommT comm)
+    {
+        switch (comm.Display)
+        {
+            case RejectionDisplay:
+                HandleSimulatorRejection(comm.Content);
+                break;
+            default:
+                Logger.LogDebug(
+                    "Ignoring a simulator MatchComm with an unknown display: {Display}",
+                    comm.Display
+                );
+                break;
+        }
+    }
+
+    private void HandleSimulatorRejection(List<byte>? content)
+    {
+        string reason = content is { Count: > 0 }
+            ? Encoding.UTF8.GetString(content.ToArray())
+            : "";
+        if (string.IsNullOrWhiteSpace(reason))
+            reason = "RLBotSim did not provide a reason.";
+
+        if (!TakeCurrentReply(out PendingMatchStart rejectedStart))
+        {
+            Logger.LogDebug(
+                "Ignoring a match rejection that does not match the current request: {Reason}",
+                reason
+            );
+            return;
+        }
+
+        RejectMatchStart(rejectedStart, reason);
     }
 
     /// <summary>
