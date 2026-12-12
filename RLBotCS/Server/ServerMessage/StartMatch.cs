@@ -44,7 +44,7 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig, int? InitiatingClien
             new BridgeMessage.StartMatch(MatchConfig, generation, InitiatingClientId)
         );
 
-        context.Predictions.Invalidate();
+        context.ResetPredictionDemand();
         context.Predictor.UpdateMode(MatchConfig);
 
         bool defaultRendering = context.RenderingIsEnabled switch

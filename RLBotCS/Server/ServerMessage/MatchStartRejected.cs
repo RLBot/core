@@ -41,7 +41,7 @@ readonly struct MatchStartRejected : IServerMessage
         context.RenderingIsEnabled = DebugRendering.OffByDefault;
         context.StateSettingIsEnabled = false;
 
-        context.Predictions.Invalidate();
+        context.ResetPredictionDemand();
         context.Predictor.SetMode(PredictionMode.Unsupported);
 
         context.Bridge.TryWrite(new ClearRenders());

@@ -1,4 +1,5 @@
-﻿using System.Net.Sockets;
+﻿using System.Diagnostics;
+using System.Net.Sockets;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
@@ -28,6 +29,42 @@ class ServerContext(
     public BallPredictor Predictor { get; } = new();
     public BallPredictionWorker Predictions { get; } =
         predictions ?? new(incomingMessages.Writer);
+
+    private const int ViewerPredictionRateHz = 10;
+
+    private readonly ViewerPredictionDelivery _viewerPrediction = new(incomingMessages.Writer);
+
+    /// <summary>The RLBotSim viewer prediction subscription and delivery state.</summary>
+    public ViewerPredictionDelivery ViewerPrediction => _viewerPrediction;
+
+    /// <summary>The clock for viewer prediction rate limits. Use Stopwatch ticks.</summary>
+    public Func<long> Clock { get; init; } = Stopwatch.GetTimestamp;
+
+    /// <summary>The minimum interval between viewer prediction deliveries.</summary>
+    public long ViewerPredictionInterval { get; init; } =
+        Stopwatch.Frequency / ViewerPredictionRateHz;
+
+    /// <summary>The active viewer prediction token. Zero means no viewer demand.</summary>
+    public ulong ViewerPredictionToken => _viewerPrediction.Token;
+
+    /// <summary>True when a client or the simulator viewer wants predictions.</summary>
+    public bool HasPredictionDemand =>
+        PredictionSessions.Count > 0 || _viewerPrediction.HasDemand;
+
+    /// <summary>Applies a viewer prediction token from RLBotSim.</summary>
+    public void AcceptViewerPredictionToken(ulong token, long matchGeneration) =>
+        _viewerPrediction.Accept(this, token, matchGeneration);
+
+    /// <summary>Clears demand for a stopped, rejected, or replaced match.</summary>
+    /// <remarks>
+    /// Agent subscriptions stay because those clients can join the next match.
+    /// The worker generation changes, so late results are discarded.
+    /// </remarks>
+    public void ResetPredictionDemand()
+    {
+        _viewerPrediction.Reset();
+        Predictions.Invalidate();
+    }
 
     public FieldInfoT? FieldInfo { get; set; }
 

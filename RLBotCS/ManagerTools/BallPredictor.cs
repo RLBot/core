@@ -70,7 +70,9 @@ public enum PredictionMode : uint
 internal readonly record struct PredictionFrame(
     PredictionInput Input,
     byte[]? Tiles,
-    ulong TouchRevision = 0
+    ulong TouchRevision = 0,
+    uint FrameNum = 0,
+    long PacketRevision = 0
 );
 
 internal sealed partial class BallPredictor
@@ -203,7 +205,11 @@ internal sealed partial class BallPredictor
         return mode;
     }
 
-    public PredictionFrame? PreparePacket(GamePacketT packet, bool requested)
+    public PredictionFrame? PreparePacket(
+        GamePacketT packet,
+        bool requested,
+        bool trackTouch = false
+    )
     {
         if (CurrentMode == PredictionMode.Unsupported)
             return null;
@@ -218,7 +224,9 @@ internal sealed partial class BallPredictor
         }
 
         var lastTouch =
-            requested || CurrentMode is PredictionMode.Dropshot or PredictionMode.Heatseeker
+            requested
+            || trackTouch
+            || CurrentMode is PredictionMode.Dropshot or PredictionMode.Heatseeker
                 ? FindLatestTouchOnBallZero(packet)
                 : null;
         ObserveTouch(lastTouch);
@@ -235,7 +243,8 @@ internal sealed partial class BallPredictor
             gravityZ,
             phase,
             packet.Tiles,
-            requested
+            requested,
+            matchInfo?.FrameNum ?? 0
         );
     }
 
@@ -246,7 +255,8 @@ internal sealed partial class BallPredictor
         float gravityZ,
         MatchPhase phase,
         IReadOnlyList<TileDamageLevel>? tiles,
-        bool requested
+        bool requested,
+        uint frameNum
     )
     {
         if (currentBall.Physics is null)
@@ -330,7 +340,7 @@ internal sealed partial class BallPredictor
         };
 
         // The next game packet can update tile history while the worker reads this frame.
-        return new PredictionFrame(input, tileBytes?.ToArray(), TouchRevision);
+        return new PredictionFrame(input, tileBytes?.ToArray(), TouchRevision, frameNum);
     }
 
     private void ObserveTouch(ObservedTouch? touch)

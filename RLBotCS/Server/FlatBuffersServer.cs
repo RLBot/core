@@ -135,6 +135,7 @@ class FlatBuffersServer(
     {
         _context.Logger.LogDebug("Shutting down FlatBuffersServer");
         _context.Predictions.Dispose();
+        _context.ViewerPrediction.Dispose();
 
         // Send stop message to all sessions
         foreach (var (writer, _) in _context.Sessions.Values)

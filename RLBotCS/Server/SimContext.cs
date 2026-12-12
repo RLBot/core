@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
@@ -33,6 +34,7 @@ class SimContext(
     public readonly SpecStreamWriter SocketSpecWriter = new(stream);
 
     private const string RejectionDisplay = "rlbotsim/rejected";
+    private const string PredictionDisplay = "rlbotsim/prediction";
 
     /// <summary>List of messages that wants to reserve an agent id once
     /// bridge receives the new match config. Cleared afterward.</summary>
@@ -66,6 +68,7 @@ class SimContext(
     private bool _acceptGamePackets;
     private bool _loggedDroppedGamePacket;
     private long _acceptedMatchGeneration;
+    private ulong _acceptedPredictionToken;
 
     public void PrepareMatchStart(long generation, int? initiatingClientId)
     {
@@ -79,6 +82,7 @@ class SimContext(
         _fieldInfoReceived = false;
         _acceptGamePackets = false;
         _loggedDroppedGamePacket = false;
+        _acceptedPredictionToken = 0;
     }
 
     public void CancelMatchStart()
@@ -91,6 +95,7 @@ class SimContext(
         _fieldInfoReceived = false;
         _acceptGamePackets = false;
         _acceptedMatchGeneration = 0;
+        _acceptedPredictionToken = 0;
         ClearWaitingStartupRequests();
     }
 
@@ -186,12 +191,17 @@ class SimContext(
         return true;
     }
 
+    /// <summary>Routes a simulator MatchComm to its rejection or viewer
+    /// prediction handler. Other displays are ignored and never relayed.</summary>
     private void HandleSimulatorMatchComm(MatchCommT comm)
     {
         switch (comm.Display)
         {
             case RejectionDisplay:
                 HandleSimulatorRejection(comm.Content);
+                break;
+            case PredictionDisplay:
+                HandleSimulatorPredictionToken(comm.Content);
                 break;
             default:
                 Logger.LogDebug(
@@ -220,6 +230,109 @@ class SimContext(
         }
 
         RejectMatchStart(rejectedStart, reason);
+    }
+
+    private void HandleSimulatorPredictionToken(List<byte>? content)
+    {
+        if (content is not { Count: > 0 })
+            return;
+
+        string text = Encoding.ASCII.GetString(content.ToArray());
+        if (
+            !ulong.TryParse(
+                text,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out ulong token
+            )
+        )
+        {
+            Logger.LogDebug("Ignoring a viewer prediction with an invalid token.");
+            return;
+        }
+
+        // Apply viewer prediction demand only after RLBotSim accepts the
+        // current configuration with FieldInfo.
+        if (!_fieldInfoReceived)
+        {
+            Logger.LogDebug(
+                "Ignoring a viewer prediction request before FieldInfo acceptance."
+            );
+            return;
+        }
+
+        _acceptedPredictionToken = token;
+        Writer.TryWrite(new SimulatorPredictionSubscription(token, _acceptedMatchGeneration));
+    }
+
+    /// <summary>Sends one viewer prediction to RLBotSim.
+    /// The prediction must belong to the accepted match generation and to the
+    /// newest viewer token that Core received.</summary>
+    public void TryForwardBallPrediction(
+        ulong token,
+        uint frameNum,
+        float endSeconds,
+        RenderGroupT? group,
+        long matchGeneration
+    )
+    {
+        if (
+            !_fieldInfoReceived
+            || matchGeneration == 0
+            || matchGeneration != _acceptedMatchGeneration
+            || token == 0
+            || token != _acceptedPredictionToken
+        )
+        {
+            Logger.LogDebug(
+                "Dropping a ball prediction for a stopped, replaced, or stale viewer session."
+            );
+            return;
+        }
+
+        // Stage the group once so an oversized group clears the display
+        // without a second serialization.
+        bool hasGroup = false;
+        if (group is not null && group.RenderMessages is not null)
+        {
+            group.Id = SimulationBallPrediction.GroupId;
+            hasGroup = SocketSpecWriter.TryStage(InterfaceMessageUnion.FromRenderGroup(group));
+        }
+
+        string endText = hasGroup
+            ? endSeconds.ToString("R", CultureInfo.InvariantCulture)
+            : "0";
+        string content = FormattableString.Invariant($"{token}:{frameNum}:{endText}");
+
+        // The MatchComm and the following group share the simulator lock. No
+        // other simulator write can separate them.
+        if (
+            !SocketSpecWriter.Write(
+                InterfaceMessageUnion.FromMatchComm(
+                    new MatchCommT
+                    {
+                        Display = PredictionDisplay,
+                        Content = [.. Encoding.ASCII.GetBytes(content)],
+                    }
+                )
+            )
+        )
+            return;
+
+        if (hasGroup)
+        {
+            SocketSpecWriter.WriteStaged();
+        }
+        else
+        {
+            SocketSpecWriter.Write(
+                InterfaceMessageUnion.FromRemoveRenderGroup(
+                    new RemoveRenderGroupT { Id = SimulationBallPrediction.GroupId }
+                )
+            );
+        }
+
+        SocketSpecWriter.Send();
     }
 
     /// <summary>
@@ -293,6 +406,7 @@ class SimContext(
         _fieldInfoReceived = false;
         _acceptGamePackets = false;
         _acceptedMatchGeneration = 0;
+        _acceptedPredictionToken = 0;
         _currentPendingMatchGeneration = 0;
         ClearWaitingStartupRequests();
         MatchStarter.ResetMatchStarting();

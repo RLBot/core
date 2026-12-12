@@ -14,12 +14,16 @@ sealed class BallPredictionWorker(
 {
     private readonly record struct Request(
         long Generation,
+        long MatchGeneration,
         PredictionMode Mode,
         PredictionFrame Frame
     );
 
     private readonly record struct PredictionReady(
         long Generation,
+        long MatchGeneration,
+        long PacketRevision,
+        uint FrameNum,
         ulong TouchRevision,
         BallPredictionT Prediction
     ) : IServerMessage
@@ -27,13 +31,20 @@ sealed class BallPredictionWorker(
         public ServerAction Execute(ServerContext context)
         {
             if (
-                context.Predictions.IsCurrent(Generation)
-                && context.Predictor.TouchRevision == TouchRevision
-                && context.PredictionSessions.Count > 0
+                !context.Predictions.IsCurrent(Generation)
+                || context.Predictor.TouchRevision != TouchRevision
             )
-                context.DistributeMessage(
-                    new SessionMessage.DistributeBallPrediction(Prediction)
-                );
+                return ServerAction.Continue;
+
+            context.ViewerPrediction.OnPredictionReady(
+                context,
+                Generation,
+                MatchGeneration,
+                PacketRevision,
+                FrameNum,
+                TouchRevision,
+                Prediction
+            );
             return ServerAction.Continue;
         }
     }
@@ -57,10 +68,21 @@ sealed class BallPredictionWorker(
     private bool _disposed;
     private long _generation;
 
-    public void TrySchedule(PredictionMode mode, PredictionFrame frame)
+    public void TrySchedule(
+        PredictionMode mode,
+        PredictionFrame frame,
+        long matchGeneration = 0
+    )
     {
         if (
-            !_pending.Writer.TryWrite(new Request(Volatile.Read(ref _generation), mode, frame))
+            !_pending.Writer.TryWrite(
+                new Request(
+                    Volatile.Read(ref _generation),
+                    matchGeneration,
+                    mode,
+                    frame
+                )
+            )
         )
             return;
 
@@ -79,7 +101,7 @@ sealed class BallPredictionWorker(
 
     public void Invalidate() => Interlocked.Increment(ref _generation);
 
-    private bool IsCurrent(long generation) => Volatile.Read(ref _generation) == generation;
+    internal bool IsCurrent(long generation) => Volatile.Read(ref _generation) == generation;
 
     private void Run()
     {
@@ -110,6 +132,9 @@ sealed class BallPredictionWorker(
                     output.TryWrite(
                         new PredictionReady(
                             request.Generation,
+                            request.MatchGeneration,
+                            request.Frame.PacketRevision,
+                            request.Frame.FrameNum,
                             request.Frame.TouchRevision,
                             prediction
                         )

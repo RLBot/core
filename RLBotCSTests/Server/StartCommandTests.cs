@@ -739,6 +739,35 @@ public class StartCommandTests
     }
 
     [TestMethod]
+    public void ViewerPredictionTokenRoutesAfterAcceptance()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.DrainServerMessages();
+
+        harness.Predict("7");
+
+        List<IServerMessage> enabled = harness.DrainServerMessages();
+        SimulatorPredictionSubscription subscription = enabled
+            .OfType<SimulatorPredictionSubscription>()
+            .Single();
+        Assert.AreEqual(7UL, subscription.Token);
+        Assert.AreEqual(5L, subscription.MatchGeneration);
+        Assert.IsFalse(enabled.Any(message => message is SendMatchComm));
+
+        harness.Predict("0");
+
+        List<IServerMessage> disabled = harness.DrainServerMessages();
+        SimulatorPredictionSubscription cleared = disabled
+            .OfType<SimulatorPredictionSubscription>()
+            .Single();
+        Assert.AreEqual(0UL, cleared.Token);
+        Assert.AreEqual(5L, cleared.MatchGeneration);
+        Assert.IsFalse(disabled.Any(message => message is SendMatchComm));
+    }
+
+    [TestMethod]
     public void RejectionMatchCommIsAppliedWithoutRelay()
     {
         using Harness harness = new();
@@ -750,6 +779,106 @@ public class StartCommandTests
         MatchStartRejected rejection = messages.OfType<MatchStartRejected>().Single();
         Assert.AreEqual(3L, rejection.Generation);
         Assert.IsFalse(messages.Any(message => message is SendMatchComm));
+    }
+
+    [TestMethod]
+    public void ViewerPredictionTokenIsIgnoredBeforeAcceptance()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+
+        harness.Predict("7");
+
+        Assert.IsFalse(
+            harness.DrainServerMessages().OfType<SimulatorPredictionSubscription>().Any()
+        );
+    }
+
+    [TestMethod]
+    public void InvalidViewerPredictionTokenIsIgnored()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.DrainServerMessages();
+
+        harness.Predict("not-a-number");
+
+        Assert.IsFalse(
+            harness.DrainServerMessages().OfType<SimulatorPredictionSubscription>().Any()
+        );
+    }
+
+    [TestMethod]
+    public void UnknownSimulatorMatchCommIsNotRelayed()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.DrainServerMessages();
+
+        harness.Comm("rlbotsim/unknown", "hello");
+
+        List<IServerMessage> messages = harness.DrainServerMessages();
+        Assert.IsFalse(
+            messages.Any(message =>
+                message is SimulatorPredictionSubscription or MatchStartRejected
+            )
+        );
+        Assert.IsFalse(messages.Any(message => message is SendMatchComm));
+    }
+
+    [TestMethod]
+    public void PredictionResponseWritesMatchCommThenRenderGroup()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.Predict("7");
+        harness.DrainServerMessages();
+
+        long start = harness.SimOutputLength;
+        RenderGroupT group = new() { Id = 99, RenderMessages = [] };
+        harness.Context.TryForwardBallPrediction(7, 42, 3.5f, group, 5);
+
+        List<InterfacePacket> packets = harness.ReadInterfacePackets(start);
+        Assert.HasCount(2, packets);
+        Assert.AreEqual(InterfaceMessage.MatchComm, packets[0].MessageType);
+
+        MatchCommT comm = packets[0].MessageAsMatchComm().UnPack();
+        Assert.AreEqual("rlbotsim/prediction", comm.Display);
+        Assert.AreEqual("7:42:3.5", Encoding.ASCII.GetString(comm.Content.ToArray()));
+
+        Assert.AreEqual(InterfaceMessage.RenderGroup, packets[1].MessageType);
+        RenderGroupT rendered = packets[1].MessageAsRenderGroup().UnPack();
+        Assert.AreEqual(SimulationBallPrediction.GroupId, rendered.Id);
+    }
+
+    [TestMethod]
+    public void UnavailablePredictionResponseClearsTheGroup()
+    {
+        using Harness harness = new();
+        harness.BeginMatch(CreateHumanOnlyConfig(), generation: 5);
+        harness.FieldInfo();
+        harness.Predict("7");
+        harness.DrainServerMessages();
+
+        long start = harness.SimOutputLength;
+        harness.Context.TryForwardBallPrediction(7, 42, 3.5f, null, 5);
+
+        List<InterfacePacket> packets = harness.ReadInterfacePackets(start);
+        Assert.HasCount(2, packets);
+        Assert.AreEqual(InterfaceMessage.MatchComm, packets[0].MessageType);
+
+        MatchCommT comm = packets[0].MessageAsMatchComm().UnPack();
+        Assert.AreEqual("rlbotsim/prediction", comm.Display);
+        Assert.AreEqual("7:42:0", Encoding.ASCII.GetString(comm.Content.ToArray()));
+
+        Assert.AreEqual(InterfaceMessage.RemoveRenderGroup, packets[1].MessageType);
+        Assert.AreEqual(
+            SimulationBallPrediction.GroupId,
+            packets[1].MessageAsRemoveRenderGroup().Id
+        );
     }
 
     private static MatchConfigurationT CreateAgentConfig() =>
@@ -890,6 +1019,16 @@ public class StartCommandTests
                 CreateMatchCommPacket("rlbotsim/rejected", Encoding.UTF8.GetBytes(reason))
             );
 
+        public void Predict(string content) =>
+            Context.ParseClientMessage(
+                CreateMatchCommPacket("rlbotsim/prediction", Encoding.ASCII.GetBytes(content))
+            );
+
+        public void Comm(string display, string content) =>
+            Context.ParseClientMessage(
+                CreateMatchCommPacket(display, Encoding.UTF8.GetBytes(content))
+            );
+
         public void SendGamePacket() => Context.ParseClientMessage(CreateGamePacketPacket());
 
         public List<IServerMessage> DrainServerMessages()
@@ -911,6 +1050,27 @@ public class StartCommandTests
         }
 
         public int StartCommandCount() => InterfaceMessageCount(InterfaceMessage.StartCommand);
+
+        public List<InterfacePacket> ReadInterfacePackets(long start)
+        {
+            byte[] data = _simOutput.ToArray();
+            List<InterfacePacket> packets = [];
+            int offset = (int)start;
+            while (offset + 2 <= data.Length)
+            {
+                int length = (data[offset] << 8) | data[offset + 1];
+                offset += 2;
+                if (offset + length > data.Length)
+                    break;
+
+                packets.Add(
+                    InterfacePacket.GetRootAsInterfacePacket(new ByteBuffer(data, offset))
+                );
+                offset += length;
+            }
+
+            return packets;
+        }
 
         public int InterfaceMessageCount(InterfaceMessage messageType)
         {

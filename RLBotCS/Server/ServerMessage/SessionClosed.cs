@@ -23,11 +23,8 @@ readonly struct SessionClosed(int ClientId) : IServerMessage
                 context.Bridge.TryWrite(new UnreserveAgents(ClientId, session.writer));
         }
 
-        if (
-            context.PredictionSessions.Remove(ClientId)
-            && context.PredictionSessions.Count == 0
-        )
-            context.Predictions.Invalidate();
+        if (context.PredictionSessions.Remove(ClientId) && !context.HasPredictionDemand)
+            context.ResetPredictionDemand();
         context.MissedMessagesCount.Remove(ClientId);
 
         return ServerAction.Continue;
