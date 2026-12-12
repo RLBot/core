@@ -87,6 +87,8 @@
       Include="$(PredictionStaticLibraryPath)"
       Condition="'$(PredictionStaticLibrary)' != ''"
     />
+    <!-- The Rust archive uses Windows address wait and wake functions. -->
+    <NativeLibrary Include="Synchronization.lib" Condition="'$(PredictionRuntimeIdentifier)' == 'win-x64'" />
   </ItemGroup>
   <!-- Development builds and non-AOT publishes use the shared library. -->
   <ItemGroup Condition="'$(PredictionLibrary)' != '' and Exists('$(PredictionLibraryPath)')">

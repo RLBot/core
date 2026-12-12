@@ -64,7 +64,8 @@ models these native modes:
 The Soccar baseline for Rumble. No prediction returns for Gridiron, Knockout, the Throwback map, or an unknown mode. An unsupported ball shape also returns no prediction.
 
 The correct binary gets loaded from
-`RLBotCS/lib/rocketsim_prediction/<runtime-id>/`:
+`RLBotCS/lib/rocketsim_prediction/<runtime-id>/`. A normal build loads the
+shared library. A Native AOT publish links the static archive.
 
 | Runtime identifier | Shared library                  | Static library              |
 | ------------------ | ------------------------------- | --------------------------- |
