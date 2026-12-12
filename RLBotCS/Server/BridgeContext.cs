@@ -28,11 +28,11 @@ class BridgeContext(
 
     /// <summary>List of messages that wants to reserve an agent id once
     /// bridge receives the new match config. Cleared afterward.</summary>
-    public List<AgentReservationRequest> WaitingAgentRequests = new();
+    public List<AgentReservationRequest> WaitingAgentRequests = [];
 
     /// <summary>List of messages that wants to set their agent's loadout once
     /// bridge receives the new match config. Cleared afterward.</summary>
-    public List<SetInitLoadout> WaitingInitLoadouts = new();
+    public List<SetInitLoadout> WaitingInitLoadouts = [];
 
     public ChannelWriter<IServerMessage> Writer { get; } = writer;
     public ChannelReader<IBridgeMessage> Reader { get; } = reader;

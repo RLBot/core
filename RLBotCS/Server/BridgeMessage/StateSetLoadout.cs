@@ -9,7 +9,7 @@ namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct StateSetLoadout(PlayerLoadoutT Loadout, uint Index) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         uint thisIndex = Index;
         PlayerMetadata? meta = context
@@ -56,5 +56,36 @@ readonly struct StateSetLoadout(PlayerLoadoutT Loadout, uint Index) : IBridgeMes
         );
 
         context.SpawnCommandQueue.Flush();
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        var matchConfig = context.MatchConfig;
+        if (matchConfig is null)
+        {
+            context.Logger.LogWarning(
+                "Cannot set loadout of player with index {}. No match config exists.",
+                Index
+            );
+            return;
+        }
+
+        uint playerCount = (uint)matchConfig.PlayerConfigurations.Count;
+        if (Index >= playerCount)
+        {
+            context.Logger.LogWarning(
+                "Cannot set loadout of player with index {}. Only {} player(s) exist.",
+                Index,
+                playerCount
+            );
+            return;
+        }
+
+        context.SocketSpecWriter!.Write(
+            InterfaceMessageUnion.FromSetLoadout(
+                new SetLoadoutT { Index = Index, Loadout = Loadout }
+            )
+        );
+        context.SocketSpecWriter!.Send();
     }
 }

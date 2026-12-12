@@ -19,7 +19,7 @@ class BridgeHandler(
     MatchStarter matchStarter
 )
 {
-    private ManualResetEvent startReadingInternalMsgs = new ManualResetEvent(false);
+    private readonly ManualResetEvent startReadingInternalMsgs = new(false);
 
     private const int MAX_TICK_SKIP = 1;
     private readonly BridgeContext _context = new(writer, reader, messenger, matchStarter);
@@ -39,7 +39,7 @@ class BridgeHandler(
             {
                 try
                 {
-                    message.HandleMessage(_context);
+                    message.BridgeHandleMessage(_context);
                 }
                 catch (Exception e)
                 {
@@ -136,7 +136,9 @@ class BridgeHandler(
                         _context.GameState.MapName,
                         _context.GetPlayerSpawner()
                     );
-                    _context.Writer.TryWrite(new DistributeFieldInfo(_context.GameState));
+                    _context.Writer.TryWrite(
+                        new DistributeFieldInfo(_context.GameState.ToFieldInfo())
+                    );
 
                     // wait for the next tick,
                     // this ensures we don't start the match too soon

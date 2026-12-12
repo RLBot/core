@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
-using RLBotCS.ManagerTools;
 using RLBotCS.Server.BridgeMessage;
 using RLBotCS.Server.ServerMessage;
 
@@ -11,12 +10,14 @@ namespace RLBotCS.Server;
 class FlatBuffersServer(
     int rlbotPort,
     Channel<IServerMessage, IServerMessage> incomingMessages,
-    ChannelWriter<IBridgeMessage> bridge
+    ChannelWriter<IBridgeMessage> bridge,
+    bool deferMatchConfigUntilFieldInfo = false
 )
 {
     private readonly ServerContext _context = new(incomingMessages, bridge)
     {
         Server = new TcpListener(IPAddress.IPv6Any, rlbotPort),
+        DeferMatchConfigUntilFieldInfo = deferMatchConfigUntilFieldInfo,
     };
 
     private void AddSession(TcpClient client)
@@ -41,7 +42,8 @@ class FlatBuffersServer(
                 _context.IncomingMessagesWriter,
                 _context.Bridge,
                 _context.RenderingIsEnabled,
-                _context.StateSettingIsEnabled
+                _context.StateSettingIsEnabled,
+                _context.DeferMatchConfigUntilFieldInfo
             );
 
             try
@@ -93,8 +95,6 @@ class FlatBuffersServer(
             _context.Server.Server.DualMode = true;
             _context.Server.Start();
 
-            BallPredictor.SetMode(PredictionMode.Standard);
-
             while (true)
             {
                 TcpClient client = await _context.Server.AcceptTcpClientAsync();
@@ -134,6 +134,8 @@ class FlatBuffersServer(
     public void Cleanup()
     {
         _context.Logger.LogDebug("Shutting down FlatBuffersServer");
+        _context.Predictions.Dispose();
+        _context.ViewerPrediction.Dispose();
 
         // Send stop message to all sessions
         foreach (var (writer, _) in _context.Sessions.Values)

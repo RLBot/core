@@ -15,11 +15,30 @@ class SpecStreamWriter(Stream stream)
 
     private readonly FlatBufferBuilder _messageBuilder = new(1 << 12);
     private readonly byte[] _messageBuffer = new byte[2 + ushort.MaxValue];
+    private byte[]? _stagedBuffer;
+    private int _stagedLength;
 
     private static void WriteBigEndian(ushort value, byte[] buffer)
     {
         buffer[0] = (byte)((value >> 8) & 0xFF);
         buffer[1] = (byte)(value & 0xFF);
+    }
+
+    private ArraySegment<byte> GetPayload() =>
+        _messageBuilder.DataBuffer.ToArraySegment(
+            _messageBuilder.DataBuffer.Position,
+            _messageBuilder.DataBuffer.Length - _messageBuilder.DataBuffer.Position
+        );
+
+    private ArraySegment<byte> Pack(InterfaceMessageUnion message)
+    {
+        _messageBuilder.Clear();
+        _messageBuilder.Finish(
+            InterfacePacket
+                .Pack(_messageBuilder, new InterfacePacketT { Message = message })
+                .Value
+        );
+        return GetPayload();
     }
 
     internal void Write(CoreMessageUnion message)
@@ -28,31 +47,45 @@ class SpecStreamWriter(Stream stream)
 
         _messageBuilder.Clear();
         _messageBuilder.Finish(CorePacket.Pack(_messageBuilder, packet).Value);
-        ArraySegment<byte> payload = _messageBuilder.DataBuffer.ToArraySegment(
-            _messageBuilder.DataBuffer.Position,
-            _messageBuilder.DataBuffer.Length - _messageBuilder.DataBuffer.Position
-        );
-
-        if (payload.Count > ushort.MaxValue)
-        {
-            // Can't send if the message size is bigger than our header can describe.
-            Logger.LogError(
-                $"Cannot send message because size of {payload.Count} cannot be described by a ushort."
-            );
-            return;
-        }
-
-        if (payload.Count == 0 || payload.Array == null)
-        {
-            Logger.LogWarning("Cannot send an empty message.");
-            return;
-        }
-
-        WriteBigEndian((ushort)payload.Count, _messageBuffer);
-        Array.Copy(payload.Array, payload.Offset, _messageBuffer, 2, payload.Count);
-
-        stream.Write(_messageBuffer, 0, 2 + payload.Count);
+        WritePayload(GetPayload());
     }
+
+    internal bool Write(InterfaceMessageUnion message) => WritePayload(Pack(message));
+
+    private bool WritePayload(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length is 0 or > ushort.MaxValue)
+        {
+            Logger.LogError("Cannot frame a message of {Length} bytes.", payload.Length);
+            return false;
+        }
+
+        WriteBigEndian((ushort)payload.Length, _messageBuffer);
+        payload.CopyTo(_messageBuffer.AsSpan(2));
+        stream.Write(_messageBuffer, 0, 2 + payload.Length);
+        return true;
+    }
+
+    /// <summary>Packs one interface message and keeps its payload for
+    /// <see cref="WriteStaged"/>. Returns false when the message cannot fit one
+    /// protocol frame.</summary>
+    internal bool TryStage(InterfaceMessageUnion message)
+    {
+        ArraySegment<byte> payload = Pack(message);
+
+        if (payload.Count == 0 || payload.Count > ushort.MaxValue || payload.Array == null)
+            return false;
+
+        _stagedBuffer ??= new byte[2 + ushort.MaxValue];
+        WriteBigEndian((ushort)payload.Count, _stagedBuffer);
+        payload.AsSpan().CopyTo(_stagedBuffer.AsSpan(2));
+        _stagedLength = payload.Count;
+        return true;
+    }
+
+    /// <summary>Writes the payload from the last successful
+    /// <see cref="TryStage"/>.</summary>
+    internal void WriteStaged() => stream.Write(_stagedBuffer!, 0, 2 + _stagedLength);
 
     internal void Send() => stream.Flush();
 }

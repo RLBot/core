@@ -124,6 +124,24 @@ public class AgentMapping
         }
     }
 
+    /// <summary>Releases one agent that the client just reserved. The team
+    /// separates robot and script roster indexes.</summary>
+    public void UnreserveAgent(int clientId, uint index, uint team)
+    {
+        foreach (var agent in _agents)
+        {
+            if (agent.ClientId == clientId && agent.Index == index && agent.Team == team)
+            {
+                agent.SetClient(null);
+                return;
+            }
+        }
+    }
+
+    /// <summary>Returns true when the client owns the player with this id.</summary>
+    public bool OwnsPlayer(int clientId, int playerId) =>
+        _agents.Any(agent => agent.ClientId == clientId && agent.PlayerId == playerId);
+
     public void ReadyAgents(int clientId)
     {
         foreach (var agent in _agents)

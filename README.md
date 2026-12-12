@@ -15,9 +15,9 @@ To use RLBot as a player or bot developer, please download the installer at http
 1. Ensure all changes are on the `master` branch.
 1. Ensure the version number is correct in `RLBotCS/Main.cs`.
 1. In GitHub, create a new release.
-    - Name the release and the new tag after the version number, e.g. `v5.0.1`
-    - Mark the release as **pre-release** initially.
-    - Write/generate an appropriate change log.
+   - Name the release and the new tag after the version number, e.g. `v5.0.1`
+   - Mark the release as **pre-release** initially.
+   - Write/generate an appropriate change log.
 1. Wait for the GitHub Actions workflow to build the release and upload it to the release page.
 1. After the workflow finishes, edit the release and set it as the **latest release**.
 
@@ -50,9 +50,34 @@ It is maintained by RLBot developers who have signed an agreement with Psyonix t
 
 The dll file is platform-independent and works for building the project on both Windows and Linux.
 
-### rl_ball_sym
+### Ball predictions
 
-The native binaries that live in `RLBotCS/lib/rl_ball_sym` generate ball predictions that core then distributes to bots & scripts that request them.
-The `dll`/`so` are dynamically loaded at run time while developing core, and the `a`/`lib` files are statically linked during publishing.
+The [RocketSim predictor](https://github.com/VirxEC/rocketsim-utils/tree/master/rocketsim_prediction)
+models these native modes:
 
-All source code and releases for building the dlls can be found at <https://github.com/VirxEC/rl_ball_sym_dll> but the core of the code is a library that's published for anyone's use at <https://crates.io/crates/rl_ball_sym>.
+- Soccar
+- Hoops
+- Dropshot
+- Snowday
+- Heatseeker
+
+The Soccar baseline for Rumble. No prediction returns for Gridiron, Knockout, the Throwback map, or an unknown mode. An unsupported ball shape also returns no prediction.
+
+The correct binary gets loaded from
+`RLBotCS/lib/rocketsim_prediction/<runtime-id>/`. A normal build loads the
+shared library. A Native AOT publish links the static archive.
+
+| Runtime identifier | Shared library                  | Static library              |
+| ------------------ | ------------------------------- | --------------------------- |
+| `win-x64`          | `rocketsim_prediction.dll`      | `rocketsim_prediction.lib`  |
+| `linux-x64`        | `librocketsim_prediction.so`    | `librocketsim_prediction.a` |
+| `osx-arm64`        | `librocketsim_prediction.dylib` | `librocketsim_prediction.a` |
+
+To update the binaries, download them from a tagged
+[predictor release](https://github.com/VirxEC/rocketsim-utils/releases).
+Verify them against the release's `SHA256SUMS` before copying them. Rename each
+Unix archive to `librocketsim_prediction.a` in its platform subdirectory. The
+name changes, but the SHA-256 hash does not. Record the release tag with the
+update. The bundled libraries match the assets from
+[`rocketsim_prediction-v0.1.0`](https://github.com/VirxEC/rocketsim-utils/releases/tag/rocketsim_prediction-v0.1.0)
+(`3775d60`, RocketSim 0.4.3, ABI 2).

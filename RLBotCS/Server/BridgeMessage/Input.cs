@@ -7,7 +7,7 @@ namespace RLBotCS.Server.BridgeMessage;
 
 readonly struct Input(PlayerInputT PlayerInput) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context)
+    public void BridgeHandleMessage(BridgeContext context)
     {
         ushort? actorId = context.GameState.PlayerMapping.ActorIdFromPlayerIndex(
             PlayerInput.PlayerIndex
@@ -28,5 +28,11 @@ readonly struct Input(PlayerInputT PlayerInput) : IBridgeMessage
             context.Logger.LogError(
                 $"Got input from unknown player index {PlayerInput.PlayerIndex}"
             );
+    }
+
+    public void SimHandleMessage(SimContext context)
+    {
+        context.SocketSpecWriter!.Write(InterfaceMessageUnion.FromPlayerInput(PlayerInput));
+        context.SocketSpecWriter!.Send();
     }
 }

@@ -238,4 +238,64 @@ static class GameStateToFlat
             Tiles = tileStates,
         };
     }
+
+    public static FieldInfoT ToFieldInfo(this GameState gameState)
+    {
+        var fieldInfo = new FieldInfoT
+        {
+            BoostPads = new List<BoostPadT>(gameState.BoostPads.Count),
+            Goals = new List<GoalInfoT>(gameState.Goals.Count),
+        };
+
+        foreach (var goal in gameState.Goals.Values)
+        {
+            fieldInfo.Goals.Add(
+                new GoalInfoT
+                {
+                    TeamNum = goal.Team,
+                    Location = new Vector3T
+                    {
+                        X = goal.Location.X,
+                        Y = goal.Location.Y,
+                        Z = goal.Location.Z,
+                    },
+                    Direction = new Vector3T
+                    {
+                        X = goal.Direction.X,
+                        Y = goal.Direction.Y,
+                        Z = goal.Direction.Z,
+                    },
+                    Width = goal.Width,
+                    Height = goal.Height,
+                }
+            );
+        }
+
+        foreach (var boostPad in gameState.BoostPads.Values)
+        {
+            fieldInfo.BoostPads.Add(
+                new BoostPadT
+                {
+                    Location = new Vector3T
+                    {
+                        X = boostPad.SpawnPosition.X,
+                        Y = boostPad.SpawnPosition.Y,
+                        Z = boostPad.SpawnPosition.Z,
+                    },
+                    IsFullBoost = boostPad.IsFullBoost,
+                }
+            );
+        }
+
+        fieldInfo.BoostPads.Sort(
+            (a, b) =>
+            {
+                if (a.Location.Y != b.Location.Y)
+                    return a.Location.Y.CompareTo(b.Location.Y);
+                return a.Location.X.CompareTo(b.Location.X);
+            }
+        );
+
+        return fieldInfo;
+    }
 }

@@ -2,6 +2,9 @@
 
 readonly struct RemoveClientRenders(int ClientId) : IBridgeMessage
 {
-    public void HandleMessage(BridgeContext context) =>
+    public void BridgeHandleMessage(BridgeContext context) =>
         context.RenderingMgmt.ClearClientRenders(ClientId);
+
+    public void SimHandleMessage(SimContext context) =>
+        context.RemoveClientRenderGroups(ClientId);
 }

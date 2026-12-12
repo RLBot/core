@@ -5,7 +5,8 @@ using RLBotCS.Server.BridgeMessage;
 
 namespace RLBotCS.Server.ServerMessage;
 
-readonly struct StartMatch(MatchConfigurationT MatchConfig) : IServerMessage
+readonly struct StartMatch(MatchConfigurationT MatchConfig, int? InitiatingClientId = null)
+    : IServerMessage
 {
     public ServerAction Execute(ServerContext context)
     {
@@ -18,14 +19,33 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IServerMessage
 
         context.LastTickPacket = null;
         context.FieldInfo = null; // BridgeHandler decides if we reuse the FieldInfo
-        context.MatchConfig = MatchConfig;
+
+        long generation = context.BeginMatchGeneration();
+        bool deferMatchConfig = context.DeferMatchConfigUntilFieldInfo;
+
+        if (deferMatchConfig)
+        {
+            // RLBotSim can reject this configuration. Keep it pending until
+            // FieldInfo accepts it, so no client receives a rejected config.
+            context.MatchConfig = null;
+            context.PendingMatchConfig = MatchConfig;
+            context.PendingMatchGeneration = generation;
+        }
+        else
+        {
+            context.ClearPendingMatchConfig();
+            context.MatchConfig = MatchConfig;
+        }
 
         context.RenderingIsEnabled = MatchConfig.EnableRendering;
         context.StateSettingIsEnabled = MatchConfig.EnableStateSetting;
 
-        context.Bridge.TryWrite(new BridgeMessage.StartMatch(MatchConfig));
+        context.Bridge.TryWrite(
+            new BridgeMessage.StartMatch(MatchConfig, generation, InitiatingClientId)
+        );
 
-        BallPredictor.UpdateMode(MatchConfig);
+        context.ResetPredictionDemand();
+        context.Predictor.UpdateMode(MatchConfig);
 
         bool defaultRendering = context.RenderingIsEnabled switch
         {
@@ -45,13 +65,14 @@ readonly struct StartMatch(MatchConfigurationT MatchConfig) : IServerMessage
             writer.TryWrite(stateSetting);
         }
 
-        // Distribute the match settings to all waiting sessions
-        foreach (var writer in context.WaitingMatchConfigRequests)
+        if (!deferMatchConfig)
         {
-            writer.TryWrite(new SessionMessage.MatchConfig(MatchConfig));
-        }
+            // Distribute the match settings to all waiting sessions
+            foreach (var writer in context.WaitingMatchConfigRequests)
+                writer.TryWrite(new SessionMessage.MatchConfig(MatchConfig));
 
-        context.WaitingMatchConfigRequests.Clear();
+            context.WaitingMatchConfigRequests.Clear();
+        }
 
         return ServerAction.Continue;
     }

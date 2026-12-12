@@ -16,12 +16,22 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
     /// </summary>
     private MatchConfigurationT? _deferredMatchConfig;
 
+    /// <summary>The hivemind name map for <see cref="_deferredMatchConfig"/>.</summary>
+    private Dictionary<string, string>? _deferredHivemindNameMap;
+
+    /// <summary>
+    /// Agent start for a match that already loaded its map. RLBotSim only
+    /// receives this start after it accepts the match configuration.
+    /// </summary>
+    private MatchConfigurationT? _pendingAgentStart;
+
+    /// <summary>The hivemind name map for <see cref="_pendingAgentStart"/>.</summary>
+    private Dictionary<string, string>? _pendingAgentStartHivemindNameMap;
+
     /// <summary>
     /// The most recently loaded match.
     /// </summary>
     private MatchConfigurationT? _matchConfig;
-
-    private Dictionary<string, string> _hivemindNameMap = new();
 
     /// <summary>
     /// If this value is not null,
@@ -44,6 +54,9 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
     {
         Logger.LogDebug("Reset MatchStarter");
         _deferredMatchConfig = null;
+        _deferredHivemindNameMap = null;
+        _pendingAgentStart = null;
+        _pendingAgentStartHivemindNameMap = null;
         _matchConfig = null;
         HasSpawnedMap = false;
         HasSpawnedCars = false;
@@ -72,13 +85,14 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
                 matchConfig.ExistingMatchBehavior = ExistingMatchBehavior.Restart;
             }
 
-            LoadMatch(matchConfig, spawner);
+            LoadMatch(matchConfig, spawner, _deferredHivemindNameMap ?? []);
+            _deferredHivemindNameMap = null;
         }
     }
 
     public void StartMatch(MatchConfigurationT matchConfig, PlayerSpawner spawner)
     {
-        PreprocessMatch(matchConfig);
+        Dictionary<string, string> hivemindNameMap = PreprocessMatch(matchConfig);
 
         if (!LaunchManager.IsRocketLeagueRunningWithArgs())
         {
@@ -103,10 +117,49 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             // Defer start, since we are not connected to RL yet
             ResetMatchStarting();
             _deferredMatchConfig = matchConfig;
+            _deferredHivemindNameMap = hivemindNameMap;
             return;
         }
 
-        LoadMatch(matchConfig, spawner);
+        LoadMatch(matchConfig, spawner, hivemindNameMap);
+    }
+
+    public void StartMatch(MatchConfigurationT matchConfig)
+    {
+        Dictionary<string, string> hivemindNameMap = PreprocessMatch(matchConfig);
+
+        Logger.LogWarning("Launching/detecting RLBotSim is not yet supported.");
+        // if (!LaunchManager.IsRocketLeagueRunningWithArgs())
+        // {
+        //     _currentMatchPhase = null;
+        //     LaunchManager.LaunchRocketLeague(
+        //         matchConfig.Launcher,
+        //         matchConfig.LauncherArg,
+        //         gamePort
+        //     );
+
+        //     if (matchConfig.ExistingMatchBehavior == ExistingMatchBehavior.ContinueAndSpawn)
+        //     {
+        //         Logger.LogWarning(
+        //             "ContinueAndSpawn failed since RL is not running. Starting a match instead."
+        //         );
+        //         matchConfig.ExistingMatchBehavior = ExistingMatchBehavior.Restart;
+        //     }
+        // }
+
+        // if (_currentMatchPhase == null)
+        // {
+        //     // Defer start, since we are not connected to RL yet
+        //     ResetMatchStarting();
+        //     _deferredMatchConfig = matchConfig;
+        //     return;
+        // }
+
+        LoadMatch(matchConfig);
+
+        // RLBotSim starts the agents only after it accepts the configuration.
+        _pendingAgentStart = matchConfig;
+        _pendingAgentStartHivemindNameMap = hivemindNameMap;
     }
 
     public void OnMapSpawn(string mapName, PlayerSpawner spawner)
@@ -130,6 +183,45 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
         }
     }
 
+    public void OnMapSpawn()
+    {
+        Logger.LogInformation("Got map info");
+        HasSpawnedMap = true;
+        if (_customMap is not null)
+        {
+            _customMap.TryRestoreOriginalMap();
+            _customMap = null;
+        }
+
+        if (_deferredMatchConfig is { } matchConfig)
+        {
+            _matchConfig = matchConfig;
+            _deferredMatchConfig = null;
+        }
+
+        StartPendingAgents();
+    }
+
+    /// <summary>Starts the agents for the accepted RLBotSim configuration.
+    /// RLBotSim sends FieldInfo only after it accepts the configuration.</summary>
+    private void StartPendingAgents()
+    {
+        if (_pendingAgentStart is not { } matchConfig)
+            return;
+
+        Dictionary<string, string> hivemindNameMap = _pendingAgentStartHivemindNameMap ?? [];
+        _pendingAgentStart = null;
+        _pendingAgentStartHivemindNameMap = null;
+
+        if (!ReferenceEquals(matchConfig, _matchConfig))
+        {
+            Logger.LogWarning("Skipping an agent start for a match that was replaced.");
+            return;
+        }
+
+        StartBotsAndScripts(matchConfig, hivemindNameMap);
+    }
+
     private static string DedupName(string name, Dictionary<string, int> nameCounts)
     {
         if (nameCounts.TryGetValue(name, out int count))
@@ -145,10 +237,10 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
         return name;
     }
 
-    private void PreprocessMatch(MatchConfigurationT matchConfig)
+    private static Dictionary<string, string> PreprocessMatch(MatchConfigurationT matchConfig)
     {
         Dictionary<string, int> playerNames = [];
-        _hivemindNameMap.Clear();
+        Dictionary<string, string> hivemindNameMap = [];
 
         foreach (var player in matchConfig.PlayerConfigurations)
         {
@@ -161,7 +253,7 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
 
                     if (config.Hivemind)
                     {
-                        _hivemindNameMap[config.Name] = playerName;
+                        hivemindNameMap[config.Name] = playerName;
                     }
                     break;
                 case PsyonixBotT config:
@@ -176,11 +268,17 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             // De-duplicating similar names. Overwrites original value.
             script.Name = DedupName(script.Name ?? "", scriptNames);
         }
+
+        return hivemindNameMap;
     }
 
-    private void StartBotsAndScripts(MatchConfigurationT matchConfig)
+    private void StartBotsAndScripts(
+        MatchConfigurationT matchConfig,
+        IReadOnlyDictionary<string, string> hivemindNameMap
+    )
     {
-        Dictionary<string, PlayerConfigurationT> processes = new();
+        Logger.LogInformation("Starting bots and scripts...");
+        Dictionary<string, PlayerConfigurationT> processes = [];
 
         foreach (var player in matchConfig.PlayerConfigurations)
         {
@@ -196,7 +294,7 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
                         + "_"
                         + config.RunCommand
                         + "_"
-                        + _hivemindNameMap[config.Name]
+                        + hivemindNameMap[config.Name]
                         + "_"
                         + player.Team;
 
@@ -210,11 +308,9 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             }
         }
 
-        _hivemindNameMap.Clear();
-
         if (matchConfig.AutoStartAgents)
         {
-            LaunchManager.LaunchBots(processes.Values.ToList(), rlbotSocketsPort);
+            LaunchManager.LaunchBots(processes.Values, rlbotSocketsPort);
             LaunchManager.LaunchScripts(matchConfig.ScriptConfigurations, rlbotSocketsPort);
         }
         else
@@ -225,9 +321,13 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
         }
     }
 
-    private void LoadMatch(MatchConfigurationT matchConfig, PlayerSpawner spawner)
+    private void LoadMatch(
+        MatchConfigurationT matchConfig,
+        PlayerSpawner spawner,
+        IReadOnlyDictionary<string, string> hivemindNameMap
+    )
     {
-        StartBotsAndScripts(matchConfig);
+        StartBotsAndScripts(matchConfig, hivemindNameMap);
 
         var matchInactive =
             _currentMatchPhase is null or MatchPhase.Inactive or MatchPhase.Ended;
@@ -342,6 +442,46 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             // Spawning (existing players will not be spawned again)
             SpawnCars(matchConfig, spawner, true);
 
+            _matchConfig = matchConfig;
+            _deferredMatchConfig = null;
+        }
+    }
+
+    private void LoadMatch(MatchConfigurationT matchConfig)
+    {
+        // RLBotSim starts the agents only after it accepts the configuration
+        // and sends FieldInfo. See StartPendingAgents.
+
+        var matchInactive =
+            _currentMatchPhase is null or MatchPhase.Inactive or MatchPhase.Ended;
+        var shouldSpawnNewMap = matchConfig.ExistingMatchBehavior switch
+        {
+            ExistingMatchBehavior.ContinueAndSpawn => matchInactive,
+            ExistingMatchBehavior.RestartIfDifferent => matchInactive
+                || IsDifferentFromLast(matchConfig),
+            _ => true,
+        };
+
+        if (
+            matchConfig.ExistingMatchBehavior == ExistingMatchBehavior.ContinueAndSpawn
+            && shouldSpawnNewMap
+        )
+        {
+            Logger.LogWarning(
+                "ContinueAndSpawn failed since no match is running. Starting a match instead."
+            );
+        }
+
+        HasSpawnedMap = !shouldSpawnNewMap;
+        HasSpawnedCars = false;
+
+        if (shouldSpawnNewMap)
+        {
+            _matchConfig = null;
+            _deferredMatchConfig = matchConfig;
+        }
+        else
+        {
             _matchConfig = matchConfig;
             _deferredMatchConfig = null;
         }
@@ -525,5 +665,12 @@ class MatchStarter(int gamePort, int rlbotSocketsPort)
             var (ready, expected) = AgentMapping.GetReadyStatus();
             Logger.LogDebug("Agents ready: " + ready + " / " + expected);
         }
+    }
+
+    public bool GetAgentReadyStatus()
+    {
+        var (ready, expected) = AgentMapping.GetReadyStatus();
+        Logger.LogInformation("Agents ready: " + ready + " / " + expected);
+        return ready >= expected;
     }
 }

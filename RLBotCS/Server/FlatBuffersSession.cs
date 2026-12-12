@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
@@ -18,6 +19,11 @@ interface SessionMessage
     public readonly record struct MatchConfig(MatchConfigurationT Config) : SessionMessage;
 
     public readonly record struct FieldInfo(FieldInfoT Info) : SessionMessage;
+
+    /// <summary>An accepted match configuration and its field info. Both values
+    /// go to the client together after the simulator accepts the configuration.</summary>
+    public readonly record struct IntroData(MatchConfigurationT Config, FieldInfoT Info)
+        : SessionMessage;
 
     public readonly record struct PlayerIdPairs(uint Team, List<PlayerIdPair> IdMaps)
         : SessionMessage;
@@ -53,6 +59,8 @@ class FlatBuffersSession
     private readonly Channel<SessionMessage> _incomingMessages;
     private readonly ChannelWriter<IServerMessage> _rlbotServer;
     private readonly ChannelWriter<IBridgeMessage> _bridge;
+    private readonly bool _deferMatchConfigUntilFieldInfo;
+    private readonly CancellationTokenSource _liveness = new();
     private readonly Dictionary<uint, bool> _gotInput = [];
 
     /// <summary>Indicates that we received a ConnectionSettings message from the client, and that
@@ -89,7 +97,8 @@ class FlatBuffersSession
         ChannelWriter<IServerMessage> rlbotServer,
         ChannelWriter<IBridgeMessage> bridge,
         DebugRendering renderingIsEnabled,
-        bool stateSettingIsEnabled
+        bool stateSettingIsEnabled,
+        bool deferMatchConfigUntilFieldInfo
     )
     {
         _client = client;
@@ -97,6 +106,7 @@ class FlatBuffersSession
         _incomingMessages = incomingMessages;
         _rlbotServer = rlbotServer;
         _bridge = bridge;
+        _deferMatchConfigUntilFieldInfo = deferMatchConfigUntilFieldInfo;
         _renderingIsEnabled = renderingIsEnabled switch
         {
             DebugRendering.OnByDefault => true,
@@ -142,7 +152,13 @@ class FlatBuffersSession
                 }
 
                 await _rlbotServer.WriteAsync(
-                    new IntroDataRequest(_clientId, _incomingMessages.Writer, _agentId)
+                    new IntroDataRequest(
+                        _clientId,
+                        _incomingMessages.Writer,
+                        _agentId,
+                        _wantsBallPredictions,
+                        _liveness.Token
+                    )
                 );
 
                 _connectionEstablished = true;
@@ -156,8 +172,23 @@ class FlatBuffersSession
 
                 if (_isReady)
                 {
-                    // state setting is enabled,
-                    // allow setting the loadout of any bots post-init
+                    // Bots may only change the loadout of cars they control.
+                    // Match managers (with no agent id) may change any car when
+                    // state setting is enabled.
+                    if (
+                        _agentId != ""
+                        && !_playerIdPairs.Any(idPair => idPair.Index == setLoadout.Index)
+                    )
+                    {
+                        var owned = string.Join(", ", _playerIdPairs.Select(p => p.Index));
+                        Logger.LogWarning(
+                            $"Client tried to set loadout of player it does not own "
+                                + $"(index(es) owned: {owned},"
+                                + $" got: {setLoadout.Index})"
+                        );
+                        break;
+                    }
+
                     await _bridge.WriteAsync(
                         new StateSetLoadout(setLoadout.Loadout, setLoadout.Index)
                     );
@@ -173,7 +204,13 @@ class FlatBuffersSession
                     if (maybeIdPair is { } pair)
                     {
                         await _bridge.WriteAsync(
-                            new SetInitLoadout(setLoadout.Loadout, pair.PlayerId)
+                            new SetInitLoadout(
+                                setLoadout.Loadout,
+                                pair.PlayerId,
+                                _clientId,
+                                _incomingMessages.Writer,
+                                _liveness.Token
+                            )
                         );
                     }
                     else
@@ -212,7 +249,7 @@ class FlatBuffersSession
                     && ConfigValidator.Validate(tomlMatchConfig)
                 )
                 {
-                    await _rlbotServer.WriteAsync(new StartMatch(tomlMatchConfig));
+                    await _rlbotServer.WriteAsync(new StartMatch(tomlMatchConfig, _clientId));
                 }
                 break;
 
@@ -220,7 +257,7 @@ class FlatBuffersSession
                 var matchConfig = msg.MessageAsMatchConfiguration().UnPack();
                 if (ConfigValidator.Validate(matchConfig))
                 {
-                    await _rlbotServer.WriteAsync(new StartMatch(matchConfig));
+                    await _rlbotServer.WriteAsync(new StartMatch(matchConfig, _clientId));
                 }
                 break;
 
@@ -372,6 +409,10 @@ class FlatBuffersSession
                 case SessionMessage.MatchConfig m:
                     SendPayloadToClient(CoreMessageUnion.FromMatchConfiguration(m.Config));
                     break;
+                case SessionMessage.IntroData m:
+                    SendPayloadToClient(CoreMessageUnion.FromMatchConfiguration(m.Config));
+                    SendPayloadToClient(CoreMessageUnion.FromFieldInfo(m.Info));
+                    break;
                 case SessionMessage.PlayerIdPairs m:
                     _team = m.Team;
                     _playerIdPairs = m.IdMaps;
@@ -473,7 +514,7 @@ class FlatBuffersSession
 
     private async Task HandleClientMessages()
     {
-        await foreach (InterfacePacket message in _socketSpecReader.ReadAllAsync())
+        await foreach (InterfacePacket message in _socketSpecReader.ReadAllInterfaceAsync())
         {
             // if the session is closed, ignore any incoming messages
             // this should allow the client to close cleanly
@@ -522,8 +563,25 @@ class FlatBuffersSession
 
         _connectionEstablished = false;
         _isReady = false;
+
+        // Mark the session closed before any cleanup message reaches a queue.
+        // A queued reservation or loadout checks this token before it acts.
+        _liveness.Cancel();
         _incomingMessages.Writer.TryComplete();
-        _bridge.TryWrite(new UnreserveAgents(_clientId));
+
+        // The simulator close must not wait for the polite socket disconnect.
+        // SessionClosed routes the simulator unreserve on the server queue.
+        bool serverCleanupEnqueued = false;
+        if (_deferMatchConfigUntilFieldInfo)
+        {
+            _rlbotServer.TryWrite(new SessionClosed(_clientId));
+            serverCleanupEnqueued = true;
+        }
+        else
+        {
+            // The Rocket League path keeps the direct bridge write.
+            _bridge.TryWrite(new UnreserveAgents(_clientId));
+        }
 
         // try to politely close the connection
         try
@@ -539,7 +597,8 @@ class FlatBuffersSession
         finally
         {
             // remove this session from the server
-            _rlbotServer.TryWrite(new SessionClosed(_clientId));
+            if (!serverCleanupEnqueued)
+                _rlbotServer.TryWrite(new SessionClosed(_clientId));
 
             // if we're trying to shut down cleanly,
             // let the bot finish sending messages and close the connection itself
