@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -353,6 +354,108 @@ public class MatchRejectionServerTests
     }
 
     [TestMethod]
+    public void SessionClosedRemovesOnlyItsIntroWaiter()
+    {
+        using Harness harness = new(deferMatchConfigUntilFieldInfo: true);
+        var closed = Channel.CreateUnbounded<SessionMessage>();
+        var retained = Channel.CreateUnbounded<SessionMessage>();
+        harness.Context.Sessions[1] = (closed.Writer, null!);
+        harness.Context.Sessions[2] = (retained.Writer, null!);
+
+        harness.RequestIntroData(1, closed.Writer);
+        harness.RequestIntroData(2, retained.Writer);
+        Assert.HasCount(2, harness.Context.WaitingIntroDataRequests);
+
+        new SessionClosed(1).Execute(harness.Context);
+
+        Assert.DoesNotContain(closed.Writer, harness.Context.WaitingIntroDataRequests);
+        Assert.Contains(retained.Writer, harness.Context.WaitingIntroDataRequests);
+
+        long generation = harness.StartMatch(CreateConfig());
+        Drain(retained.Reader);
+        new DistributeFieldInfo(CreateFieldInfo(), generation).Execute(harness.Context);
+
+        Assert.IsEmpty(Drain(closed.Reader), "a closed session received intro data");
+        List<SessionMessage> messages = Drain(retained.Reader);
+        Assert.HasCount(1, messages);
+        Assert.IsInstanceOfType<SessionMessage.IntroData>(messages[0]);
+    }
+
+    [TestMethod]
+    public void ClosedIntroRequestForwardsNoReservation()
+    {
+        using Harness harness = new(deferMatchConfigUntilFieldInfo: true);
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        using CancellationTokenSource liveness = new();
+        liveness.Cancel();
+
+        new IntroDataRequest(
+            1,
+            session.Writer,
+            AgentId: "test/agent",
+            WantsBallPredictions: true,
+            Liveness: liveness.Token
+        ).Execute(harness.Context);
+
+        Assert.IsEmpty(harness.Context.WaitingIntroDataRequests);
+        Assert.IsEmpty(harness.Context.PredictionSessions);
+        Assert.IsFalse(harness.DrainBridge().Any(m => m is AgentReservationRequest));
+    }
+
+    [TestMethod]
+    public void SessionClosedRoutesSimulatorUnreserveAfterIntroRequest()
+    {
+        using Harness harness = new(deferMatchConfigUntilFieldInfo: true);
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        harness.Context.Sessions[1] = (session.Writer, null!);
+
+        new IntroDataRequest(
+            1,
+            session.Writer,
+            AgentId: "test/agent",
+            WantsBallPredictions: false
+        ).Execute(harness.Context);
+        new SessionClosed(1).Execute(harness.Context);
+
+        List<IBridgeMessage> messages = harness.DrainBridge();
+        int reservation = messages.FindIndex(m => m is AgentReservationRequest);
+        int unreserve = messages.FindIndex(m => m is UnreserveAgents);
+
+        Assert.IsGreaterThanOrEqualTo(
+            0,
+            reservation,
+            "the intro request forwarded no reservation"
+        );
+        Assert.IsGreaterThan(
+            reservation,
+            unreserve,
+            "the close was routed before the intro request"
+        );
+    }
+
+    [TestMethod]
+    public void RocketLeagueSessionClosedDoesNotRouteUnreserve()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        harness.Context.Sessions[1] = (session.Writer, null!);
+
+        new IntroDataRequest(
+            1,
+            session.Writer,
+            AgentId: "test/agent",
+            WantsBallPredictions: false
+        ).Execute(harness.Context);
+        new SessionClosed(1).Execute(harness.Context);
+
+        List<IBridgeMessage> messages = harness.DrainBridge();
+        Assert.IsFalse(
+            messages.Any(message => message is UnreserveAgents),
+            "the Rocket League path used the simulator route"
+        );
+    }
+
+    [TestMethod]
     public void RocketLeagueStillDistributesConfigBeforeFieldInfo()
     {
         using Harness harness = new();
@@ -477,6 +580,15 @@ public class MatchRejectionServerTests
             }
 
             return false;
+        }
+
+        public List<IBridgeMessage> DrainBridge()
+        {
+            List<IBridgeMessage> messages = [];
+            while (_bridge.Reader.TryRead(out IBridgeMessage? message))
+                messages.Add(message);
+
+            return messages;
         }
 
         public BridgeStartMatch ReadStartMatch()

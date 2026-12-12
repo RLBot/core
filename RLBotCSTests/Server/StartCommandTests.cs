@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Google.FlatBuffers;
@@ -360,6 +361,285 @@ public class StartCommandTests
     }
 
     [TestMethod]
+    public void DisconnectedClientReservationDoesNotBindAtAcceptance()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig());
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        // Simulate FlatBuffersSession.Cleanup for client 1.
+        session.Writer.TryComplete();
+        new UnreserveAgents(1, session.Writer).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.IsNotNull(
+            harness.Context.AgentMapping.ReserveAgent(2, BotAgentId),
+            "a queued reservation from a disconnected client survived acceptance"
+        );
+    }
+
+    [TestMethod]
+    public void ReservationReleasedWhenDisconnectFollowsAcceptance()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        harness.FieldInfo();
+
+        Assert.IsTrue(session.Reader.TryRead(out var reply));
+        Assert.IsInstanceOfType<SessionMessage.PlayerIdPairs>(reply);
+        Assert.IsNull(
+            harness.Context.AgentMapping.ReserveAgent(2, BotAgentId),
+            "the accepted match did not reserve the agent"
+        );
+
+        // Simulate FlatBuffersSession.Cleanup after FieldInfo accepted the match.
+        session.Writer.TryComplete();
+        new UnreserveAgents(1, session.Writer).SimHandleMessage(harness.Context);
+
+        Assert.IsNotNull(
+            harness.Context.AgentMapping.ReserveAgent(2, BotAgentId),
+            "the agent stayed reserved to the closed session"
+        );
+    }
+
+    [TestMethod]
+    public void DisconnectedOldSessionKeepsNewSessionWithReusedClientId()
+    {
+        using Harness harness = new();
+        var oldSession = Channel.CreateUnbounded<SessionMessage>();
+        var newSession = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+        new AgentReservationRequest(1, oldSession.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+        new AgentReservationRequest(1, newSession.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        new UnreserveAgents(1, oldSession.Writer).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.IsFalse(
+            oldSession.Reader.TryRead(out _),
+            "the closed session received a reservation"
+        );
+        Assert.IsTrue(
+            newSession.Reader.TryRead(out var reply),
+            "a reused client id lost the newer session's reservation"
+        );
+        Assert.IsInstanceOfType<SessionMessage.PlayerIdPairs>(reply);
+
+        new SessionReady(1).SimHandleMessage(harness.Context);
+        Assert.AreEqual(1, harness.StartCommandCount());
+
+        new SessionReady(1).SimHandleMessage(harness.Context);
+        Assert.AreEqual(1, harness.StartCommandCount(), "a second ready sent another start");
+    }
+
+    [TestMethod]
+    public void OtherClientReservationSurvivesDisconnect()
+    {
+        using Harness harness = new();
+        var botSession = Channel.CreateUnbounded<SessionMessage>();
+        var scriptSession = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig());
+        new AgentReservationRequest(1, botSession.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+        new AgentReservationRequest(2, scriptSession.Writer, ScriptAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        new UnreserveAgents(1, botSession.Writer).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.IsFalse(botSession.Reader.TryRead(out _));
+        Assert.IsTrue(scriptSession.Reader.TryRead(out var reply));
+        Assert.IsInstanceOfType<SessionMessage.PlayerIdPairs>(reply);
+
+        new SessionReady(2).SimHandleMessage(harness.Context);
+        harness.Ready(3, BotAgentId);
+        Assert.AreEqual(1, harness.StartCommandCount());
+    }
+
+    [TestMethod]
+    public void DisconnectedClientLoadoutIsNotSentAtAcceptance()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig());
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+        new SetInitLoadout(
+            new PlayerLoadoutT(),
+            PlayerId: 1,
+            ClientId: 1,
+            SessionWriter: session.Writer
+        ).SimHandleMessage(harness.Context);
+
+        new UnreserveAgents(1, session.Writer).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(
+            0,
+            harness.InterfaceMessageCount(InterfaceMessage.SetLoadout),
+            "a queued loadout from a disconnected client reached the simulator"
+        );
+    }
+
+    [TestMethod]
+    public void OtherClientLoadoutSurvivesDisconnect()
+    {
+        using Harness harness = new();
+        var other = Channel.CreateUnbounded<SessionMessage>();
+        var owner = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateAgentConfig());
+        new AgentReservationRequest(2, owner.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+        new SetInitLoadout(
+            new PlayerLoadoutT(),
+            PlayerId: 1,
+            ClientId: 2,
+            SessionWriter: owner.Writer
+        ).SimHandleMessage(harness.Context);
+
+        new UnreserveAgents(1, other.Writer).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(1, harness.InterfaceMessageCount(InterfaceMessage.SetLoadout));
+    }
+
+    [TestMethod]
+    public void ClosedSessionLoadoutIsSkippedBeforeUnreserve()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        using CancellationTokenSource liveness = new();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+
+        // The old client already owns the player. The loadout is queued for the
+        // pending config, and cleanup cancels liveness before the server forwards
+        // the unreserve.
+        Assert.IsNotNull(harness.Context.AgentMapping.ReserveAgent(1, BotAgentId));
+        new SetInitLoadout(
+            new PlayerLoadoutT(),
+            PlayerId: 1,
+            ClientId: 1,
+            SessionWriter: session.Writer,
+            Liveness: liveness.Token
+        ).SimHandleMessage(harness.Context);
+
+        liveness.Cancel();
+        session.Writer.TryComplete();
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(
+            0,
+            harness.InterfaceMessageCount(InterfaceMessage.SetLoadout),
+            "a closed session's owned loadout reached the simulator before the unreserve"
+        );
+    }
+
+    [TestMethod]
+    public void ClosedSessionReservationIsSkippedBeforeUnreserve()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+        using CancellationTokenSource liveness = new();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+        new AgentReservationRequest(
+            1,
+            session.Writer,
+            BotAgentId,
+            liveness.Token
+        ).SimHandleMessage(harness.Context);
+
+        liveness.Cancel();
+
+        harness.FieldInfo();
+
+        Assert.IsFalse(
+            session.Reader.TryRead(out _),
+            "the closed session received a reservation"
+        );
+        Assert.IsNotNull(
+            harness.Context.AgentMapping.ReserveAgent(2, BotAgentId),
+            "a closed session's queued reservation owned the agent before the unreserve"
+        );
+    }
+
+    [TestMethod]
+    public void StaleLoadoutWithoutReservationIsSkipped()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+        new SetInitLoadout(
+            new PlayerLoadoutT(),
+            PlayerId: 1,
+            ClientId: 1,
+            SessionWriter: session.Writer
+        ).SimHandleMessage(harness.Context);
+
+        harness.FieldInfo();
+
+        Assert.AreEqual(
+            0,
+            harness.InterfaceMessageCount(InterfaceMessage.SetLoadout),
+            "a loadout was applied without a matching reservation"
+        );
+    }
+
+    [TestMethod]
+    public void LateReservationForwardedAfterCleanupDoesNotOwnAgent()
+    {
+        using Harness harness = new();
+        var session = Channel.CreateUnbounded<SessionMessage>();
+
+        harness.BeginMatch(CreateSingleBotConfig());
+
+        // Simulate the old ordering: cleanup reached the bridge before the
+        // server forwarded the session's intro request.
+        session.Writer.TryComplete();
+        new UnreserveAgents(1, session.Writer).SimHandleMessage(harness.Context);
+        new AgentReservationRequest(1, session.Writer, BotAgentId).SimHandleMessage(
+            harness.Context
+        );
+
+        harness.FieldInfo();
+
+        Assert.IsNotNull(
+            harness.Context.AgentMapping.ReserveAgent(2, BotAgentId),
+            "a late reservation from a closed session owned the agent"
+        );
+    }
+
+    [TestMethod]
     public void RejectionClearsStartupRequests()
     {
         using Harness harness = new();
@@ -495,6 +775,32 @@ public class StartCommandTests
                     AgentId = ScriptAgentId,
                 },
             ],
+        };
+
+    private static MatchConfigurationT CreateSingleBotConfig() =>
+        new()
+        {
+            LauncherArg = "",
+            AutoStartAgents = false,
+            GameMapUpk = "",
+            PlayerConfigurations =
+            [
+                new PlayerConfigurationT
+                {
+                    Team = 0,
+                    PlayerId = 1,
+                    Variety = PlayerClassUnion.FromCustomBot(
+                        new CustomBotT
+                        {
+                            Name = "Bot",
+                            RootDir = ".",
+                            RunCommand = "bot",
+                            AgentId = BotAgentId,
+                        }
+                    ),
+                },
+            ],
+            ScriptConfigurations = [],
         };
 
     private static MatchConfigurationT CreateHumanOnlyConfig() =>

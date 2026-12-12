@@ -42,7 +42,8 @@ class FlatBuffersServer(
                 _context.IncomingMessagesWriter,
                 _context.Bridge,
                 _context.RenderingIsEnabled,
-                _context.StateSettingIsEnabled
+                _context.StateSettingIsEnabled,
+                _context.DeferMatchConfigUntilFieldInfo
             );
 
             try

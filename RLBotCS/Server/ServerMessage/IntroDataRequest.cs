@@ -1,4 +1,5 @@
-﻿using System.Threading.Channels;
+﻿using System.Threading;
+using System.Threading.Channels;
 using RLBotCS.Server.BridgeMessage;
 
 namespace RLBotCS.Server.ServerMessage;
@@ -10,11 +11,16 @@ readonly struct IntroDataRequest(
     int ClientId,
     ChannelWriter<SessionMessage> SessionWriter,
     string AgentId,
-    bool WantsBallPredictions
+    bool WantsBallPredictions,
+    CancellationToken Liveness = default
 ) : IServerMessage
 {
     public ServerAction Execute(ServerContext context)
     {
+        // The session can close before the server handles this queued request.
+        if (Liveness.IsCancellationRequested)
+            return ServerAction.Continue;
+
         if (WantsBallPredictions)
             context.PredictionSessions.Add(ClientId);
 
@@ -68,7 +74,7 @@ readonly struct IntroDataRequest(
         if (AgentId != "")
         {
             context.Bridge.TryWrite(
-                new AgentReservationRequest(ClientId, SessionWriter, AgentId)
+                new AgentReservationRequest(ClientId, SessionWriter, AgentId, Liveness)
             );
         }
     }

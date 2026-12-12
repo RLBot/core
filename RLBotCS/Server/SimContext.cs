@@ -140,12 +140,17 @@ class SimContext(
                 _acceptedMatchGeneration = matchStart.Generation;
                 _loggedDroppedGamePacket = false;
 
+                // A session can close after it queued a request but before
+                // RLBotSim accepted the configuration. Do not bind that
+                // request to the accepted match.
                 foreach (var request in WaitingAgentRequests)
-                    request.SimHandleMessage(this);
+                    if (!request.IsSessionClosed)
+                        request.SimHandleMessage(this);
                 WaitingAgentRequests.Clear();
 
                 foreach (var request in WaitingInitLoadouts)
-                    request.SimHandleMessage(this);
+                    if (!request.IsSessionClosed)
+                        request.SimHandleMessage(this);
                 WaitingInitLoadouts.Clear();
 
                 TryStartMatch();
@@ -275,6 +280,22 @@ class SimContext(
         // them to a replacement match.
         WaitingAgentRequests.Clear();
         WaitingInitLoadouts.Clear();
+    }
+
+    /// <summary>Removes the startup requests that a closed session queued. The
+    /// session writer verifies ownership, so a reused client id keeps a newer
+    /// session's requests.</summary>
+    public void RemoveWaitingStartupRequests(
+        int clientId,
+        ChannelWriter<SessionMessage> sessionWriter
+    )
+    {
+        WaitingAgentRequests.RemoveAll(request =>
+            request.BelongsToSession(clientId, sessionWriter)
+        );
+        WaitingInitLoadouts.RemoveAll(request =>
+            request.BelongsToSession(clientId, sessionWriter)
+        );
     }
 
     public void AddRenderGroup(int clientId, int renderId, List<RenderMessageT>? renderItems)

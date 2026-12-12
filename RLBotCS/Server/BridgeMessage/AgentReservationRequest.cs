@@ -1,4 +1,5 @@
-﻿using System.Threading.Channels;
+﻿using System.Threading;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using RLBot.Flat;
 using RLBotCS.ManagerTools;
@@ -8,9 +9,20 @@ namespace RLBotCS.Server.BridgeMessage;
 readonly struct AgentReservationRequest(
     int ClientId,
     ChannelWriter<SessionMessage> SessionWriter,
-    string AgentId
+    string AgentId,
+    CancellationToken Liveness = default
 ) : IBridgeMessage
 {
+    /// <summary>True when the session closed before this request was applied.</summary>
+    public bool IsSessionClosed => Liveness.IsCancellationRequested;
+
+    /// <summary>Returns true when this request belongs to the given session.
+    /// A client id can be reused, so the session writer verifies ownership.</summary>
+    public bool BelongsToSession(
+        int matchClientId,
+        ChannelWriter<SessionMessage> matchSessionWriter
+    ) => ClientId == matchClientId && ReferenceEquals(SessionWriter, matchSessionWriter);
+
     public void HandleMessage(
         MatchConfigurationT? matchConfig,
         List<AgentReservationRequest> waitingAgentRequests,
@@ -18,6 +30,9 @@ readonly struct AgentReservationRequest(
         ILogger logger
     )
     {
+        if (Liveness.IsCancellationRequested)
+            return;
+
         if (matchConfig == null)
         {
             waitingAgentRequests.Add(this);
@@ -39,7 +54,13 @@ readonly struct AgentReservationRequest(
         {
             if (agentMapping.ReserveAgents(ClientId, AgentId) is var (players, team))
             {
-                SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, players));
+                if (SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, players)))
+                    return;
+
+                // The session closed before it received the reservation. Release
+                // the new reservations so they cannot hold the agent slots.
+                foreach (var player in players)
+                    agentMapping.UnreserveAgent(ClientId, player.Index, team);
                 return;
             }
         }
@@ -47,7 +68,10 @@ readonly struct AgentReservationRequest(
         {
             if (agentMapping.ReserveAgent(ClientId, AgentId) is var (player, team))
             {
-                SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, [player]));
+                if (SessionWriter.TryWrite(new SessionMessage.PlayerIdPairs(team, [player])))
+                    return;
+
+                agentMapping.UnreserveAgent(ClientId, player.Index, team);
                 return;
             }
         }
